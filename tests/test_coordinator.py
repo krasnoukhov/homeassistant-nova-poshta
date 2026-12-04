@@ -7,7 +7,10 @@ from novaposhta.client import APIRequestError
 from homeassistant.core import HomeAssistant
 
 from custom_components.nova_poshta.const import API_KEY
-from custom_components.nova_poshta.coordinator import NovaPoshtaCoordinator
+from custom_components.nova_poshta.coordinator import (
+    NovaPoshtaCoordinator,
+    parcel_details,
+)
 
 from . import KYIV, ODESA, parcel, response
 
@@ -106,3 +109,41 @@ async def test_search_settlements_in_latin(hass: HomeAssistant) -> None:
     )
 
     assert await coordinator.async_search_settlements("Kyiv") == []
+
+
+async def test_superseded_parcel_not_in_transit(hass: HomeAssistant) -> None:
+    """A redirected parcel counts once, as its live waybill."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel("1", KYIV, "5", status="5", linked=("2",)),
+            parcel(
+                "2",
+                KYIV,
+                "7",
+                status="5",
+                document_type="Outgoing",
+                owner_document_type="Redirect",
+            ),
+        ],
+    )
+
+    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["2"]
+
+
+async def test_parcel_details() -> None:
+    """Empty API dates and zero amounts become None."""
+    details = parcel_details(
+        {
+            **parcel("1", KYIV, "5", status="7", expected="2024-05-01 20:00:00"),
+            "FirstDayStorage": "",
+            "Cost": "510",
+            "RedeliverySum": "1200",
+        }
+    )
+
+    assert details["expected"] == "2024-05-01T20:00:00"
+    assert details["paid_storage_from"] is None
+    assert details["declared_value"] == 510
+    assert details["cash_on_delivery"] == 1200
+    assert details["to"] == KYIV[1]
