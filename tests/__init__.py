@@ -20,6 +20,7 @@ def parcel(
     document_type: str = "Incoming",
     owner_document_type: str = "",
     expected: str = "0001-01-01 00:00:00",
+    created: str = "",
 ) -> dict:
     """Build a parcel as getIncomingDocumentsByPhone returns it."""
     ref, name = settlement
@@ -30,6 +31,7 @@ def parcel(
         "TrackingStatusCode": status,
         "TrackingStatusName": "Статус",
         "ScheduledDeliveryDate": expected,
+        "DateTime": created,
         "LinkedEWs": [{"Number": x} for x in linked],
         "CityRecipientDescription": name,
         "CargoDescription": "Книги",

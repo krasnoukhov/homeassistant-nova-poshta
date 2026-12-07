@@ -19,3 +19,8 @@ CONF_SEARCH = "search"
 IN_TRANSIT_STATUS_CODES = frozenset(
     {"1", "12", "4", "41", "5", "6", "101", "104", "111", "112"}
 )
+
+# A waybill that is created but whose parcel isn't handed over yet. A shop can
+# create one and never ship, so after this many days it no longer counts.
+CREATED_STATUS_CODE = "1"
+CREATED_DAYS = 30

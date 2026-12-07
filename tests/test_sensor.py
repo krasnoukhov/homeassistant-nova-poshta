@@ -71,9 +71,11 @@ async def test_incoming_in_transit(hass: HomeAssistant, mock_api) -> None:
     in_transit = hass.states.get("sensor.dmytro_incoming_parcels_in_transit")
     assert in_transit.state == "2"
     assert in_transit.attributes["parcels"] == ["Книги - Магазин"] * 2
-    assert in_transit.attributes["next_expected"] == "2024-05-01T20:00:00"
+    assert in_transit.attributes["next_expected"] == "2024-05-01T20:00:00+03:00"
     assert [x["number"] for x in in_transit.attributes["details"]] == ["4", "5"]
-    assert in_transit.attributes["details"][0]["expected"] == "2024-05-02T18:00:00"
+    assert (
+        in_transit.attributes["details"][0]["expected"] == "2024-05-02T18:00:00+03:00"
+    )
     # The warehouse sensors still count only what has arrived
     assert hass.states.get("sensor.dmytro_delivered_parcels_in_kyiv_5").state == "1"
 
