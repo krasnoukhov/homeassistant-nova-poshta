@@ -19,9 +19,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     API_KEY,
-    CREATED_DAYS,
-    CREATED_STATUS_CODE,
     DOMAIN,
+    GONE_STATUS_CODES,
     HTTP_TIMEOUT,
     IN_TRANSIT_STATUS_CODES,
     UPDATE_INTERVAL,
@@ -134,7 +133,6 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for x in self._live(self.parcels)
             if x["Number"] in to_us
             and x["TrackingStatusCode"] in IN_TRANSIT_STATUS_CODES
-            and not _never_handed_over(x)
             and (
                 not self.settlements
                 or x["SettlmentAddressData"]["RecipientSettlementRef"]
@@ -144,8 +142,16 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @staticmethod
     def _live(parcels: list[dict]) -> list[dict]:
-        """Drop the waybills superseded by a redirect or a return in the list."""
-        numbers = {x["Number"] for x in parcels}
+        """Drop the waybills superseded by a redirect or a return in the list.
+
+        A cancelled redirect stays in the list as deleted or not found, and does not
+        supersede the waybill it was meant to continue.
+        """
+        numbers = {
+            x["Number"]
+            for x in parcels
+            if x["TrackingStatusCode"] not in GONE_STATUS_CODES
+        }
         return [
             x
             for x in parcels
@@ -247,16 +253,6 @@ def _moment(value: Any) -> str | None:
     """Turn an API date into ISO format with the offset."""
     moment = _datetime(value)
     return moment.isoformat() if moment else None
-
-
-def _never_handed_over(parcel: dict) -> bool:
-    """Tell whether a waybill was created long ago and its parcel never sent."""
-    created = _datetime(parcel.get("DateTime"))
-    return (
-        parcel["TrackingStatusCode"] == CREATED_STATUS_CODE
-        and created is not None
-        and created < datetime.now(TIME_ZONE) - timedelta(days=CREATED_DAYS)
-    )
 
 
 def _amount(value: Any) -> float | None:

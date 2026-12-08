@@ -1,6 +1,5 @@
 """Tests for the Nova Poshta coordinator."""
 
-from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 from novaposhta.client import APIRequestError
@@ -9,7 +8,6 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.nova_poshta.const import API_KEY
 from custom_components.nova_poshta.coordinator import (
-    TIME_ZONE,
     NovaPoshtaCoordinator,
     next_expected,
     parcel_details,
@@ -214,30 +212,30 @@ async def test_return_of_our_parcel_is_incoming(hass: HomeAssistant) -> None:
     assert [x["Number"] for x in coordinator.incoming_in_transit] == ["2"]
 
 
-async def test_waybill_never_handed_over(hass: HomeAssistant) -> None:
-    """A waybill created long ago and never sent drops out of the count."""
-    now = datetime.now(TIME_ZONE)
+async def test_cancelled_redirect_keeps_parcel_at_warehouse(
+    hass: HomeAssistant,
+) -> None:
+    """A redirect that was cancelled leaves the parcel waiting at the warehouse."""
     coordinator = _coordinator(
         hass,
         [
-            parcel(
-                "1",
-                KYIV,
-                "5",
-                status="1",
-                created=(now - timedelta(days=2)).strftime("%d.%m.%Y %H:%M:%S"),
-            ),
+            parcel("1", KYIV, "5", status="7", linked=("2",)),
             parcel(
                 "2",
                 KYIV,
-                "5",
-                status="1",
-                created=(now - timedelta(days=40)).strftime("%d.%m.%Y %H:%M:%S"),
+                "9",
+                status="2",
+                document_type="Outgoing",
+                owner_document_type="Redirecting",
             ),
         ],
     )
 
-    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["1"]
+    assert [
+        x["Number"]
+        for x in coordinator.delivered_by_warehouse({"id": "5", "name": "Kyiv"})
+    ] == ["1"]
+    assert coordinator.incoming_in_transit == []
 
 
 async def test_next_expected_has_time_zone() -> None:
