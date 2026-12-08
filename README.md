@@ -9,6 +9,19 @@ The Nova Poshta integration allows you to track delivered parcels, exposed as se
 - Supports multiple warehouses (post office, poshtomat, different cities)
 - Separate integration for every person in the household
 
+### Track parcels on the way
+
+The **Incoming parcels in transit** sensor counts what hasn't arrived yet: parcels heading
+to you, from the moment the sender hands them over until they reach the warehouse. It
+is limited to the tracked settlements.
+
+Besides `parcels`, every sensor has a `details` attribute with one entry per parcel:
+`number`, `status`, `status_code`, `status_updated`, `description`, `sender`, `recipient`,
+`from`, `to`, `warehouse`, `created`, `expected`, `paid_storage_from`,
+`returns_on`, `declared_value`, `delivery_cost`, `delivery_payer` and `cash_on_delivery`.
+The sensor above also has `next_expected`, the earliest expected delivery. Dates are
+Kyiv times with their offset, so templates can compare them with `now()`.
+
 ### Track only some settlements
 
 Using one account in several homes? Pick the settlements each Home Assistant tracks, at setup

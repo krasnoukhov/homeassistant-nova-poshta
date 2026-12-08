@@ -5,7 +5,7 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.nova_poshta.const import DOMAIN
 
-from . import KYIV, add_entry
+from . import KYIV, ODESA, add_entry, parcel
 
 
 def _registered(hass: HomeAssistant, entry, key: str) -> er.RegistryEntry:
@@ -55,3 +55,43 @@ async def test_all_settlements_keep_old_sensors(hass: HomeAssistant, mock_api) -
     await hass.async_block_till_done()
 
     assert er.async_get(hass).async_get(old_odesa.entity_id) is not None
+
+
+async def test_incoming_in_transit(hass: HomeAssistant, mock_api) -> None:
+    """Parcels on the way are counted before they reach a warehouse."""
+    mock_api.parcels += [
+        parcel("4", KYIV, "5", status="5", expected="2024-05-02 18:00:00"),
+        parcel("5", ODESA, "5", status="6", expected="2024-05-01 20:00:00"),
+        parcel("6", KYIV, "5", status="9"),
+    ]
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    in_transit = hass.states.get("sensor.dmytro_incoming_parcels_in_transit")
+    assert in_transit.state == "2"
+    assert in_transit.attributes["parcels"] == ["Книги - Магазин"] * 2
+    assert in_transit.attributes["next_expected"] == "2024-05-01T20:00:00+03:00"
+    assert [x["number"] for x in in_transit.attributes["details"]] == ["4", "5"]
+    assert (
+        in_transit.attributes["details"][0]["expected"] == "2024-05-02T18:00:00+03:00"
+    )
+    # The warehouse sensors still count only what has arrived
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_kyiv_5").state == "1"
+
+
+async def test_incoming_in_transit_follows_settlements(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """Parcels heading elsewhere aren't counted, and the sensor survives the cleanup."""
+    mock_api.parcels += [
+        parcel("4", KYIV, "5", status="5"),
+        parcel("5", ODESA, "5", status="6"),
+    ]
+    entry = add_entry(hass, {KYIV[0]: KYIV[1]})
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.dmytro_incoming_parcels_in_transit").state == "1"

@@ -7,7 +7,11 @@ from novaposhta.client import APIRequestError
 from homeassistant.core import HomeAssistant
 
 from custom_components.nova_poshta.const import API_KEY
-from custom_components.nova_poshta.coordinator import NovaPoshtaCoordinator
+from custom_components.nova_poshta.coordinator import (
+    NovaPoshtaCoordinator,
+    next_expected,
+    parcel_details,
+)
 
 from . import KYIV, ODESA, parcel, response
 
@@ -55,7 +59,7 @@ async def test_redirect_to_untracked_settlement(hass: HomeAssistant) -> None:
                 ODESA,
                 "7",
                 document_type="Outgoing",
-                owner_document_type="Redirect",
+                owner_document_type="Redirecting",
             ),
         ],
         {KYIV[0]: KYIV[1]},
@@ -106,3 +110,143 @@ async def test_search_settlements_in_latin(hass: HomeAssistant) -> None:
     )
 
     assert await coordinator.async_search_settlements("Kyiv") == []
+
+
+async def test_superseded_parcel_not_in_transit(hass: HomeAssistant) -> None:
+    """A redirected parcel counts once, as its live waybill."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel("1", KYIV, "5", status="5", linked=("2",)),
+            parcel(
+                "2",
+                KYIV,
+                "7",
+                status="5",
+                document_type="Outgoing",
+                owner_document_type="Redirecting",
+            ),
+        ],
+    )
+
+    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["2"]
+
+
+async def test_parcel_details() -> None:
+    """Empty API dates and zero amounts become None."""
+    details = parcel_details(
+        {
+            **parcel("1", KYIV, "5", status="7", expected="2024-05-01 20:00:00"),
+            "FirstDayStorage": "",
+            "Cost": "510",
+            "RedeliverySum": "1200",
+        }
+    )
+
+    assert details["expected"] == "2024-05-01T20:00:00+03:00"
+    assert details["paid_storage_from"] is None
+    assert details["declared_value"] == 510
+    assert details["cash_on_delivery"] == 1200
+    assert details["to"] == KYIV[1]
+
+
+async def test_parcel_redirected_from_warehouse_counts_once(
+    hass: HomeAssistant,
+) -> None:
+    """The old waybill stays at the warehouse while the redirect travels."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel("1", KYIV, "5", status="7", linked=("2",)),
+            parcel(
+                "2",
+                KYIV,
+                "9",
+                status="5",
+                document_type="Outgoing",
+                owner_document_type="Redirecting",
+            ),
+        ],
+    )
+
+    assert coordinator.delivered_by_warehouse({"id": "5", "name": "Kyiv"}) == []
+    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["2"]
+
+
+async def test_return_of_refused_parcel_not_incoming(hass: HomeAssistant) -> None:
+    """A parcel we refuse goes back to its sender, not to us."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel("1", KYIV, "5", status="103", linked=("2",)),
+            parcel(
+                "2",
+                ODESA,
+                "7",
+                status="5",
+                document_type="Outgoing",
+                owner_document_type="CargoReturn",
+            ),
+        ],
+    )
+
+    assert coordinator.incoming_in_transit == []
+
+
+async def test_return_of_our_parcel_is_incoming(hass: HomeAssistant) -> None:
+    """A parcel we sent that comes back is on its way to us."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel(
+                "2",
+                KYIV,
+                "5",
+                status="5",
+                document_type="Outgoing",
+                owner_document_type="CargoReturn",
+            ),
+        ],
+    )
+
+    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["2"]
+
+
+async def test_cancelled_redirect_keeps_parcel_at_warehouse(
+    hass: HomeAssistant,
+) -> None:
+    """A redirect that was cancelled leaves the parcel waiting at the warehouse."""
+    coordinator = _coordinator(
+        hass,
+        [
+            parcel("1", KYIV, "5", status="7", linked=("2",)),
+            parcel(
+                "2",
+                KYIV,
+                "9",
+                status="2",
+                document_type="Outgoing",
+                owner_document_type="Redirecting",
+            ),
+        ],
+    )
+
+    assert [
+        x["Number"]
+        for x in coordinator.delivered_by_warehouse({"id": "5", "name": "Kyiv"})
+    ] == ["1"]
+    assert coordinator.incoming_in_transit == []
+
+
+async def test_next_expected_has_time_zone() -> None:
+    """Dates carry the Kyiv offset, so templates can compare them with now()."""
+    assert (
+        next_expected(
+            [
+                parcel("1", KYIV, "5", expected="2024-12-02 18:00:00"),
+                parcel("2", KYIV, "5", expected="02.12.2024 09:00:00"),
+                parcel("3", KYIV, "5"),
+            ]
+        )
+        == "2024-12-02T09:00:00+02:00"
+    )

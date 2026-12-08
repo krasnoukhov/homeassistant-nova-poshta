@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from novaposhta.client import APIRequestError, InvalidAPIKeyError, NovaPoshtaApi
@@ -19,11 +20,16 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     API_KEY,
     DOMAIN,
+    GONE_STATUS_CODES,
     HTTP_TIMEOUT,
+    IN_TRANSIT_STATUS_CODES,
     UPDATE_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# The API gives local times without an offset
+TIME_ZONE = ZoneInfo("Europe/Kyiv")
 
 
 class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -119,6 +125,65 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self.data["data"][0]["result"]
 
     @property
+    def incoming_in_transit(self) -> list[dict]:
+        """Retrieve parcels on their way to the tracked settlements."""
+        to_us = self._numbers_to_us(self.parcels)
+        return [
+            x
+            for x in self._live(self.parcels)
+            if x["Number"] in to_us
+            and x["TrackingStatusCode"] in IN_TRANSIT_STATUS_CODES
+            and (
+                not self.settlements
+                or x["SettlmentAddressData"]["RecipientSettlementRef"]
+                in self.settlements
+            )
+        ]
+
+    @staticmethod
+    def _live(parcels: list[dict]) -> list[dict]:
+        """Drop the waybills superseded by a redirect or a return in the list.
+
+        A cancelled redirect stays in the list as deleted or not found, and does not
+        supersede the waybill it was meant to continue.
+        """
+        numbers = {
+            x["Number"]
+            for x in parcels
+            if x["TrackingStatusCode"] not in GONE_STATUS_CODES
+        }
+        return [
+            x
+            for x in parcels
+            if not any(ew["Number"] in numbers for ew in x.get("LinkedEWs") or [])
+        ]
+
+    @staticmethod
+    def _numbers_to_us(parcels: list[dict]) -> set[str]:
+        """Retrieve the numbers of the waybills heading to us.
+
+        A redirect or a return opens a new waybill for the same parcel, and Nova
+        Poshta types it by who ordered the service ("Outgoing" for our own
+        redirect) rather than by where the parcel is going. So such a waybill
+        takes its direction from the one it continues: a redirect keeps it, a
+        return reverses it. Without that one in the list, it counts as ours.
+        """
+        continued = {
+            ew["Number"]: x for x in parcels for ew in x.get("LinkedEWs") or []
+        }
+
+        def to_us(parcel: dict, hops: int) -> bool:
+            if not parcel.get("OwnerDocumentType"):
+                return parcel.get("TypeOfDocument") == "Incoming"
+            previous = continued.get(parcel["Number"])
+            if previous is None or hops == 0:
+                return True
+            returning = parcel["OwnerDocumentType"] == "CargoReturn"
+            return to_us(previous, hops - 1) != returning
+
+        return {x["Number"] for x in parcels if to_us(x, len(parcels))}
+
+    @property
     def parcel_settlements(self) -> dict[str, str]:
         """Retrieve settlements parcels went to, tracked or not: {ref: name}."""
         if self.data is None:
@@ -153,31 +218,84 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def delivered_by_warehouse(self, warehouse: dict) -> list[dict]:
         """Retrieve delivered parcels for the warehouse."""
-        delivered = list(
-            filter(
-                lambda x: (
-                    (x["TypeOfDocument"] == "Incoming" or x["OwnerDocumentType"])
-                    and (
-                        x["TrackingStatusCode"] == "7" or x["TrackingStatusCode"] == "8"
-                    )
-                ),
-                self.parcels,
-            )
-        )
-        # A redirect or a return to sender opens a second waybill for the same
-        # parcel, and Nova Poshta types it by who ordered the service ("Outgoing")
-        # rather than by where the parcel is going -- hence OwnerDocumentType above.
-        # Both waybills can sit at 7/8 at once, so keep only the leg that is live:
-        # a document naming a successor that is itself in the list is superseded.
-        numbers = set(map(lambda x: x["Number"], delivered))
-        latest = list(
-            filter(
-                lambda x: not any(ew["Number"] in numbers for ew in x["LinkedEWs"]),
-                delivered,
-            )
-        )
-        # Warehouse numbers repeat across settlements, so match the name too
-        return list(filter(lambda x: warehouse_of(x) == warehouse, latest))
+        # A redirected parcel stays at 7/8 at the old warehouse while its new
+        # waybill travels, so only the live waybill of each parcel counts
+        to_us = self._numbers_to_us(self.parcels)
+        return [
+            x
+            for x in self._live(self.parcels)
+            if x["Number"] in to_us
+            and x["TrackingStatusCode"] in ("7", "8")
+            # Warehouse numbers repeat across settlements, so match the name too
+            and warehouse_of(x) == warehouse
+        ]
+
+
+def _datetime(value: Any) -> datetime | None:
+    """Turn an API date into a Kyiv time; empty and unknown dates become None."""
+    if not value or str(value).startswith("0001-01-01"):
+        return None
+    for date_format in (
+        "%Y-%m-%d %H:%M:%S",
+        "%d.%m.%Y %H:%M:%S",
+        "%Y-%m-%d",
+        "%d.%m.%Y",
+    ):
+        try:
+            return datetime.strptime(str(value), date_format).replace(tzinfo=TIME_ZONE)
+        except ValueError:
+            continue
+    _LOGGER.debug("Unknown date format: %s", value)
+    return None
+
+
+def _moment(value: Any) -> str | None:
+    """Turn an API date into ISO format with the offset."""
+    moment = _datetime(value)
+    return moment.isoformat() if moment else None
+
+
+def _amount(value: Any) -> float | None:
+    """Turn an API amount into a number; missing and zero amounts become None."""
+    try:
+        return float(value) or None
+    except (TypeError, ValueError):
+        return None
+
+
+def parcel_details(parcel: dict) -> dict[str, Any]:
+    """Describe a parcel for sensor attributes."""
+    address = parcel.get("SettlmentAddressData") or {}
+    return {
+        "number": parcel["Number"],
+        "status_code": parcel["TrackingStatusCode"],
+        "status": parcel.get("TrackingStatusName"),
+        "status_updated": _moment(parcel.get("TrackingUpdateDate")),
+        "description": parcel.get("CargoDescription"),
+        "sender": parcel.get("CounterpartySenderDescription"),
+        "recipient": parcel.get("CounterpartyRecipientDescription"),
+        "from": parcel.get("CitySenderDescription"),
+        "to": parcel.get("CityRecipientDescription")
+        or address.get("RecipientSettlementDescription"),
+        "warehouse": address.get("RecipientWarehouseNumber"),
+        "created": _moment(parcel.get("DateTime")),
+        "expected": _moment(parcel.get("ScheduledDeliveryDate")),
+        "paid_storage_from": _moment(parcel.get("FirstDayStorage")),
+        "returns_on": _moment(parcel.get("CargoAutoReturnDate")),
+        "declared_value": _amount(parcel.get("Cost")),
+        "delivery_cost": _amount(parcel.get("DocumentCost")),
+        "delivery_payer": parcel.get("PayerType"),
+        "cash_on_delivery": _amount(parcel.get("AfterpaymentOnGoodsCost"))
+        or _amount(parcel.get("RedeliverySum")),
+    }
+
+
+def next_expected(parcels: list[dict]) -> str | None:
+    """Retrieve the earliest expected delivery among the parcels."""
+    moments = [
+        x for x in (_datetime(p.get("ScheduledDeliveryDate")) for p in parcels) if x
+    ]
+    return min(moments).isoformat() if moments else None
 
 
 def place_name(name: str) -> str:
