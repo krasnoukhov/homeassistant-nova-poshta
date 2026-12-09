@@ -4,18 +4,86 @@ from __future__ import annotations
 
 import logging
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    ServiceValidationError,
+)
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_SETTLEMENTS,
     DOMAIN,
 )
-from .coordinator import InvalidAuth, NovaPoshtaCoordinator
+from .coordinator import (
+    InvalidAuth,
+    NovaPoshtaCoordinator,
+    statuses_store,
+    tracked_store,
+)
 
 PLATFORMS = [Platform.SENSOR]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+ATTR_CONFIG_ENTRY = "config_entry_id"
+# A waybill number as people write it, "20 4516 0730 9011" included
+WAYBILL_NUMBER = vol.All(
+    cv.string, lambda x: "".join(x.split()), vol.Match(r"^\d{11,14}$")
+)
+TRACK_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY): cv.string,
+        vol.Required("number"): WAYBILL_NUMBER,
+    }
+)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the actions that follow a parcel by its number."""
+
+    def coordinator_for(call: ServiceCall) -> NovaPoshtaCoordinator:
+        coordinators = hass.data.get(DOMAIN, {})
+        entry_id = call.data.get(ATTR_CONFIG_ENTRY)
+        if entry_id:
+            if entry_id not in coordinators:
+                raise ServiceValidationError(f"No loaded Nova Poshta entry {entry_id}")
+            return coordinators[entry_id]
+        if len(coordinators) != 1:
+            raise ServiceValidationError(
+                "Pick the Nova Poshta entry: there isn't exactly one loaded"
+            )
+        return next(iter(coordinators.values()))
+
+    async def track_parcel(call: ServiceCall) -> ServiceResponse:
+        return await coordinator_for(call).async_track(call.data["number"])
+
+    async def stop_tracking_parcel(call: ServiceCall) -> None:
+        await coordinator_for(call).async_stop_tracking(call.data["number"])
+
+    # Read-only towards Nova Poshta, so open to every user
+    hass.services.async_register(
+        DOMAIN,
+        "track_parcel",
+        track_parcel,
+        TRACK_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "stop_tracking_parcel", stop_tracking_parcel, TRACK_SCHEMA
+    )
+    return True
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,3 +130,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the parcels of a removed entry."""
+    await statuses_store(hass, entry.entry_id).async_remove()
+    await tracked_store(hass, entry.entry_id).async_remove()

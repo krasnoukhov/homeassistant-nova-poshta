@@ -1,0 +1,22 @@
+track_parcel:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: nova_poshta
+    number:
+      required: true
+      example: "20450000000000"
+      selector:
+        text:
+stop_tracking_parcel:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: nova_poshta
+    number:
+      required: true
+      example: "20450000000000"
+      selector:
+        text:

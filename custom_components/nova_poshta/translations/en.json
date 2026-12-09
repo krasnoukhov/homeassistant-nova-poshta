@@ -60,5 +60,35 @@
       "no_results": "Nothing found. Type the name in Ukrainian, e.g. Київ.",
       "cannot_connect": "Failed to connect"
     }
+  },
+  "services": {
+    "track_parcel": {
+      "name": "Track a parcel",
+      "description": "Follows a parcel by its number, for one the sender hasn't handed over yet: until then Nova Poshta's lists don't show it to you. It joins the incoming parcels at once, and following stops by itself once the lists have it.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "The Nova Poshta entry to track with. Needed only when there is more than one."
+        },
+        "number": {
+          "name": "Waybill number",
+          "description": "The 14-digit number, from the sender or the app."
+        }
+      }
+    },
+    "stop_tracking_parcel": {
+      "name": "Stop tracking a parcel",
+      "description": "Stops following a parcel added with Track a parcel.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "The Nova Poshta entry it was tracked with. Needed only when there is more than one."
+        },
+        "number": {
+          "name": "Waybill number",
+          "description": "The 14-digit number, from the sender or the app."
+        }
+      }
+    }
   }
 }

@@ -11,16 +11,70 @@ The Nova Poshta integration allows you to track delivered parcels, exposed as se
 
 ### Track parcels on the way
 
-The **Incoming parcels in transit** sensor counts what hasn't arrived yet: parcels heading
-to you, from the moment the sender hands them over until they reach the warehouse. It
-is limited to the tracked settlements.
+Two more sensors count what hasn't arrived yet:
+
+- **Incoming parcels in transit**: parcels heading to you, from the moment the sender
+  hands them over until they reach the warehouse. Limited to the tracked settlements.
+- **Sent parcels not received**: parcels sent from your phone number that the recipient
+  hasn't picked up yet, including the ones waiting at their warehouse. A parcel shows up
+  as soon as its waybill is created in your account, before you hand it over.
 
 Besides `parcels`, every sensor has a `details` attribute with one entry per parcel:
 `number`, `status`, `status_code`, `status_updated`, `description`, `sender`, `recipient`,
-`from`, `to`, `warehouse`, `created`, `expected`, `paid_storage_from`,
-`returns_on`, `declared_value`, `delivery_cost`, `delivery_payer` and `cash_on_delivery`.
-The sensor above also has `next_expected`, the earliest expected delivery. Dates are
-Kyiv times with their offset, so templates can compare them with `now()`.
+`from`, `to`, `warehouse`, `created`, `expected`, `received`, `paid_storage_from`,
+`returns_on`, `declared_value`, `delivery_cost`, `delivery_payer`, `delivery_to_pay` and
+`cash_on_delivery`. `delivery_to_pay` is the delivery cost while Nova Poshta still waits
+for you to pay it, and empty once it's paid or someone else pays.
+The two sensors above also have `next_expected`, the earliest expected delivery. Dates
+are Kyiv times with their offset, so templates can compare them with `now()`.
+
+Parcels that aren't received yet also have a `timeline`, the same one the Nova Post app
+shows: every stop passed, the current one and the planned ones, each with its `state`
+(`passed`, `now` or `future`), `event`, `description`, `time` and `side` (`sender` or
+`recipient`, the end of the trip the stop is at). `place` is for the name of the depot or
+sorting centre, which Nova Poshta leaves empty for now.
+
+Nova Poshta's API speaks Ukrainian only. When Home Assistant is set to another language,
+`status`, the timeline's `description` and the `from` and `to` settlements are given in
+English (the settlements in Nova Poshta's own Latin spelling). What people typed
+themselves, like the parcel's `description` and the sender's name, stays as it is. A status
+or event with no English yet falls back to Nova Poshta's own text. The English follows the
+Nova Post app: a warehouse is a "branch" there and a poshtomat a "parcel locker".
+
+### React to status changes
+
+Whenever a parcel changes status, the `nova_poshta_parcel_status` event fires with the same
+fields as `details` except the `timeline`, plus `direction` (`incoming` or `sent`),
+`previous_status_code` and `entry_id`:
+
+```yml
+alias: Parcel arrived
+trigger:
+  - platform: event
+    event_type: nova_poshta_parcel_status
+    event_data:
+      direction: incoming
+condition:
+  - condition: template
+    value_template: "{{ trigger.event.data.status_code in ['7', '8'] }}"
+action:
+  - service: notify.notify
+    data:
+      title: "{{ trigger.event.data.description }}"
+      message: "{{ trigger.event.data.status }}, {{ trigger.event.data.to }} @{{ trigger.event.data.warehouse }}"
+mode: queued
+```
+
+### Track a parcel by number
+
+Nova Poshta's lists only show you an incoming parcel once the sender has handed it over.
+Before that, a waybill the sender has created is invisible to the integration, though the
+Nova Post app shows it. **Track a parcel** (`nova_poshta.track_parcel`) follows one by its
+number: it joins the incoming parcels at once, with its status, contents, sender and
+destination, and is followed through public tracking until the lists have it, or it's
+received or deleted. **Stop tracking a parcel** (`nova_poshta.stop_tracking_parcel`) ends
+that early. The numbers followed are kept across restarts. Such a parcel also has
+`warehouse_kind` (`branch` or `parcel locker`), since no stop of its timeline says yet.
 
 ### Track only some settlements
 

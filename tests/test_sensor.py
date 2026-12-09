@@ -1,9 +1,21 @@
 """Tests for the Nova Poshta sensors."""
 
+from datetime import timedelta
+
+from pytest_homeassistant_custom_component.common import (
+    async_capture_events,
+    async_fire_time_changed,
+)
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
-from custom_components.nova_poshta.const import DOMAIN
+from custom_components.nova_poshta.const import (
+    DOMAIN,
+    EVENT_PARCEL_STATUS,
+    STORAGE_SAVE_DELAY,
+)
 
 from . import KYIV, ODESA, add_entry, parcel
 
@@ -95,3 +107,145 @@ async def test_incoming_in_transit_follows_settlements(
     await hass.async_block_till_done()
 
     assert hass.states.get("sensor.dmytro_incoming_parcels_in_transit").state == "1"
+
+
+async def test_sent_not_received(hass: HomeAssistant, mock_api) -> None:
+    """Sent parcels count until the recipient picks them up."""
+    mock_api.sent = [
+        parcel("10", ODESA, "5", status="5", document_type=None),
+        parcel("11", ODESA, "5", status="7", document_type=None),
+        parcel("12", ODESA, "5", status="9", document_type=None),
+    ]
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    sent = hass.states.get("sensor.dmytro_sent_parcels_not_received")
+    assert sent.state == "2"
+    assert sent.attributes["parcels"] == ["Книги - Друг"] * 2
+    assert [x["number"] for x in sent.attributes["details"]] == ["10", "11"]
+    # Somebody else's warehouse gets no sensor
+    assert hass.states.get("sensor.dmytro_incoming_parcels_in_transit").state == "0"
+
+
+async def test_no_sent_parcels(hass: HomeAssistant, mock_api) -> None:
+    """With nothing sent the sensor reads zero."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.dmytro_sent_parcels_not_received").state == "0"
+
+
+async def test_timeline_in_details(hass: HomeAssistant, mock_api) -> None:
+    """A parcel on its way carries its stops; one without them an empty list."""
+    stops = [
+        {"state": "now", "event": "Departure", "description": "Виїхала", "time": None}
+    ]
+    mock_api.parcels += [
+        parcel("4", KYIV, "5", status="5"),
+        parcel("5", KYIV, "5", status="6"),
+    ]
+    mock_api.timelines = {"4": stops}
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert [x["timeline"] for x in details] == [stops, []]
+
+
+async def test_latin_names_are_looked_up_once(hass: HomeAssistant, mock_api) -> None:
+    """A parcel on its way gets Nova Poshta's spelling of where it goes."""
+    mock_api.parcels += [parcel("4", KYIV, "5", status="5")]
+    mock_api.latin_names = {KYIV[0]: "Kyiv City"}
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert details[0]["to"] == "Kyiv City"
+
+
+async def test_status_change_during_restart_fires_event(
+    hass: HomeAssistant, mock_api, hass_storage
+) -> None:
+    """A parcel that arrived while Home Assistant was down is still announced."""
+    mock_api.parcels = [parcel("4", KYIV, "5", status="7")]
+    entry = add_entry(hass)
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.statuses"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.statuses",
+        "data": {"incoming:4": "6"},
+    }
+    events = async_capture_events(hass, EVENT_PARCEL_STATUS)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert [(x.data["number"], x.data["previous_status_code"]) for x in events] == [
+        ("4", "6")
+    ]
+
+
+async def test_first_setup_fires_no_events_and_stores_statuses(
+    hass: HomeAssistant, mock_api, hass_storage
+) -> None:
+    """With nothing stored there's nothing to compare with; the statuses are kept."""
+    entry = add_entry(hass)
+    events = async_capture_events(hass, EVENT_PARCEL_STATUS)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=STORAGE_SAVE_DELAY + 1)
+    )
+    await hass.async_block_till_done()
+
+    assert events == []
+    assert hass_storage[f"{DOMAIN}.{entry.entry_id}.statuses"]["data"] == {
+        "incoming:1": "7",
+        "incoming:2": "7",
+        "incoming:3": "7",
+    }
+
+
+async def test_removed_entry_forgets_statuses(
+    hass: HomeAssistant, mock_api, hass_storage
+) -> None:
+    """Removing the entry removes what was stored for it."""
+    entry = add_entry(hass)
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.statuses"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.statuses",
+        "data": {"incoming:1": "7"},
+    }
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert f"{DOMAIN}.{entry.entry_id}.statuses" not in hass_storage
+
+
+async def test_created_waybill_is_a_sent_parcel(hass: HomeAssistant, mock_api) -> None:
+    """A parcel shows up before it's handed over, and once when it's in both lists."""
+    mock_api.sent = [parcel("10", KYIV, "5", status="4", document_type=None)]
+    mock_api.created = [
+        parcel("10", KYIV, "5", status="1", document_type=None),
+        parcel("11", ODESA, "5", status="1", document_type=None),
+    ]
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    sent = hass.states.get("sensor.dmytro_sent_parcels_not_received")
+    assert [(x["number"], x["status_code"]) for x in sent.attributes["details"]] == [
+        ("10", "4"),
+        ("11", "1"),
+    ]
