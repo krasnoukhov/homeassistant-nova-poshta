@@ -30,6 +30,7 @@ from .const import (
 from .coordinator import (
     InvalidAuth,
     NovaPoshtaCoordinator,
+    parcels_store,
     statuses_store,
     tracked_store,
 )
@@ -111,15 +112,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     try:
         await coordinator.async_validate_input()
+        await coordinator.async_config_entry_first_refresh()
 
     except InvalidAuth as invalid_auth_error:
         raise ConfigEntryAuthFailed from invalid_auth_error
-    except ConnectionError as error:
-        # Not ready rather than failed, so HA retries instead of leaving the
-        # entry dead until a manual reload
-        raise ConfigEntryNotReady(str(error)) from error
-
-    await coordinator.async_config_entry_first_refresh()
+    except (ConnectionError, ConfigEntryNotReady) as error:
+        # Nova Poshta doesn't answer: go on with the last known parcels if there
+        # are any, the coordinator keeps trying. Otherwise not ready rather than
+        # failed, so HA retries instead of leaving the entry dead until a manual
+        # reload.
+        if not await coordinator.async_restore():
+            raise ConfigEntryNotReady(str(error)) from error
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
@@ -142,4 +145,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Forget the parcels of a removed entry."""
     await statuses_store(hass, entry.entry_id).async_remove()
+    await parcels_store(hass, entry.entry_id).async_remove()
     await tracked_store(hass, entry.entry_id).async_remove()

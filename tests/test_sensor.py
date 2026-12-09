@@ -7,8 +7,10 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from custom_components.nova_poshta.const import (
@@ -249,6 +251,60 @@ async def test_created_waybill_is_a_sent_parcel(hass: HomeAssistant, mock_api) -
         ("10", "4"),
         ("11", "1"),
     ]
+
+
+async def test_failed_update_keeps_last_known_parcels(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """An outage at Nova Poshta doesn't blank the sensors."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    answered = hass.states.get("sensor.dmytro_last_update").state
+    assert answered not in ("unknown", "unavailable")
+    mock_api.get_data.side_effect = UpdateFailed("Server disconnected")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state == "2"
+    # ...and the time of the last answer doesn't move
+    assert hass.states.get("sensor.dmytro_last_update").state == answered
+
+
+async def test_restart_during_outage_restores_parcels(
+    hass: HomeAssistant, mock_api, hass_storage
+) -> None:
+    """A restart while Nova Poshta is down shows what the last answer had."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=STORAGE_SAVE_DELAY + 1)
+    )
+    await hass.async_block_till_done()
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}.parcels"]["data"]
+    assert len(stored["data"]["data"][0]["result"]) == 3
+
+    mock_api.get_data.side_effect = UpdateFailed("Server disconnected")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state == "2"
+    # The sensor shows the stored time, to the second
+    last_update = hass.states.get("sensor.dmytro_last_update").state
+    assert last_update[:19] == stored["answered"][:19]
+
+
+async def test_first_start_during_outage_retries(hass: HomeAssistant, mock_api) -> None:
+    """With nothing on disk there's nothing to show yet."""
+    mock_api.get_data.side_effect = UpdateFailed("Server disconnected")
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
 async def test_english_is_off_for_existing_entries(

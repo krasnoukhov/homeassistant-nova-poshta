@@ -11,3 +11,9 @@ class NovaPoshtaEntity(CoordinatorEntity[NovaPoshtaCoordinator]):
     """Defines a base Nova Poshta entity."""
 
     _attr_has_entity_name = True
+
+    @property
+    def available(self) -> bool:
+        """Keep showing the last known parcels while Nova Poshta doesn't answer."""
+        # The Last update sensor tells how old they are
+        return self.coordinator.data is not None
