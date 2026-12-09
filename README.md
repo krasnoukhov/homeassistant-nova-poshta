@@ -28,6 +28,17 @@ for you to pay it, and empty once it's paid or someone else pays.
 The two sensors above also have `next_expected`, the earliest expected delivery. Dates
 are Kyiv times with their offset, so templates can compare them with `now()`.
 
+A parcel whose address changed (status 104) because you ordered a redirect from this
+account also has a `redirect`: the `order` number, the new settlement (`to`), its `kind`
+(`branch`, `parcel locker` or `address`), the `warehouse` number and the `expected` date.
+Until Nova Poshta makes the waybill for the new leg, the parcel itself still shows its old
+destination. Redirects ordered elsewhere, for example by the sender, aren't listed.
+
+A redirect or a return gets a new waybill, at whatever point of the trip it was ordered.
+The new waybill's `previous_waybill` gives the `number` it continues, the `reason` as
+Nova Poshta names it (`Redirecting` for a redirect), and, from the first waybill of the
+trip (`first_number`), the `sender`, where it came `from` and when it was `created`.
+
 Parcels that aren't received yet also have a `timeline`, the same one the Nova Post app
 shows: every stop passed, the current one and the planned ones, each with its `state`
 (`passed`, `now` or `future`), `event`, `description`, `time` and `side` (`sender` or

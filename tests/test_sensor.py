@@ -162,6 +162,52 @@ async def test_timeline_in_details(hass: HomeAssistant, mock_api) -> None:
     assert [x["timeline"] for x in details] == [stops, []]
 
 
+async def test_pending_redirect_in_details(hass: HomeAssistant, mock_api) -> None:
+    """Only a parcel whose address changed is looked up and gets its redirect."""
+    redirect = {"order": "104-1", "kind": "parcel locker", "warehouse": "12345"}
+    mock_api.parcels += [
+        parcel("4", KYIV, "5", status="104"),
+        parcel("5", KYIV, "5", status="6"),
+    ]
+    mock_api.redirects = {"4": redirect, "5": {"order": "never asked for"}}
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert [x["redirect"] for x in details] == [redirect, None]
+
+
+async def test_previous_waybill_in_details(hass: HomeAssistant, mock_api) -> None:
+    """A twice redirected parcel names the waybill it continues and where it began."""
+    first = {
+        **parcel("6", KYIV, "5", status="104", linked=("7",)),
+        "CitySenderDescription": "Одеса",
+        "DateTime": "2026-12-02 10:56:11",
+    }
+    # Redirected again while still on its way, before reaching any branch
+    second = parcel("7", KYIV, "5", status="104", linked=("8",))
+    third = parcel("8", KYIV, "9", status="5", owner_document_type="Redirecting")
+    mock_api.parcels += [first, second, third]
+    entry = add_entry(hass, english=True)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert {x["number"]: x["previous_waybill"] for x in details}["8"] == {
+        "number": "7",
+        "reason": "Redirecting",
+        "first_number": "6",
+        "sender": "Магазин",
+        "from": "Odesa",
+        "created": "2026-12-02T10:56:11+02:00",
+    }
+
+
 async def test_latin_names_are_looked_up_once(hass: HomeAssistant, mock_api) -> None:
     """A parcel on its way gets Nova Poshta's spelling of where it goes."""
     mock_api.parcels += [parcel("4", KYIV, "5", status="5")]

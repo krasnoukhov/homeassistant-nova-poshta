@@ -22,6 +22,7 @@ def mock_api():
         sent=[],
         created=[],
         timelines={},
+        redirects={},
         latin_names={},
     )
     with (
@@ -38,6 +39,12 @@ def mock_api():
         patch(
             f"{COORDINATOR}._get_latin_name",
             side_effect=lambda ref: api.latin_names.get(ref),
+        ),
+        patch(
+            f"{COORDINATOR}._get_redirects",
+            side_effect=lambda numbers: {
+                k: v for k, v in api.redirects.items() if k in numbers
+            },
         ),
         patch(
             f"{COORDINATOR}._get_timeline",

@@ -42,6 +42,9 @@ GONE_STATUS_CODES = frozenset({"2", "3"})
 # A waybill created in our account whose parcel isn't handed over yet. Only this
 # many days are looked up, so one that is never sent drops out after that.
 CREATED_STATUS_CODE = "1"
+# A redirect was ordered; until Nova Poshta makes the waybill for the new leg, the
+# parcel still shows its old destination
+ADDRESS_CHANGED_STATUS_CODE = "104"
 DELETED_STATUS_CODE = "2"
 NOT_FOUND_STATUS_CODE = "3"
 
