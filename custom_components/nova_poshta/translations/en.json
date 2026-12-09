@@ -66,6 +66,74 @@
     }
   },
   "services": {
+    "send_parcel": {
+      "name": "Send a parcel",
+      "description": "Creates a Nova Poshta waybill between two branches or parcel lockers. Nothing is charged until you hand the parcel over; until then, Cancel a waybill deletes it.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "The Nova Poshta entry to send from. Needed only when there is more than one."
+        },
+        "from_city": {
+          "name": "From city",
+          "description": "Your city, in Ukrainian."
+        },
+        "from_branch": {
+          "name": "From branch or parcel locker",
+          "description": "The number of the branch or parcel locker where you hand it over."
+        },
+        "to_city": {
+          "name": "To city",
+          "description": "The recipient's city, in Ukrainian."
+        },
+        "to_branch": {
+          "name": "To branch or parcel locker",
+          "description": "The number of the recipient's branch or parcel locker."
+        },
+        "recipient_name": {
+          "name": "Recipient",
+          "description": "Surname first, as in the passport."
+        },
+        "recipient_phone": {
+          "name": "Recipient's phone",
+          "description": "380XXXXXXXXX. Saved as a contact in your account if it isn't one already."
+        },
+        "weight": {
+          "name": "Weight",
+          "description": "In kilograms."
+        },
+        "declared_value": {
+          "name": "Declared value",
+          "description": "What the contents are worth, in hryvnias. Sets the insurance."
+        },
+        "description": {
+          "name": "Contents",
+          "description": "What is inside."
+        },
+        "payer": {
+          "name": "Who pays",
+          "description": "Who pays for the delivery."
+        },
+        "packaging": {
+          "name": "Packaging",
+          "description": "Nova Poshta packs the parcel for you at the branch, for a fee. Nobody packs at a parcel locker."
+        }
+      }
+    },
+    "cancel_waybill": {
+      "name": "Cancel a waybill",
+      "description": "Deletes a waybill this account created, as long as the parcel isn't handed over.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "The Nova Poshta entry the waybill belongs to. Needed only when there is more than one."
+        },
+        "number": {
+          "name": "Waybill number",
+          "description": "The 14-digit number."
+        }
+      }
+    },
     "track_parcel": {
       "name": "Track a parcel",
       "description": "Follows a parcel by its number, for one the sender hasn't handed over yet: until then Nova Poshta's lists don't show it to you. It joins the incoming parcels at once, and following stops by itself once the lists have it.",
@@ -92,6 +160,30 @@
           "name": "Waybill number",
           "description": "The 14-digit number, from the sender or the app."
         }
+      }
+    }
+  },
+  "selector": {
+    "payer": {
+      "options": {
+        "Sender": "Sender (you)",
+        "Recipient": "Recipient"
+      }
+    },
+    "packaging": {
+      "options": {
+        "none": "None, it's packed already",
+        "envelope_small": "Bubble envelope, small (150×215 mm)",
+        "envelope_medium": "Bubble envelope, medium (180×265 mm)",
+        "box_0_5_flat": "Box for 0.5 kg, flat, with filler",
+        "box_0_5": "Box for 0.5 kg, with filler",
+        "box_1": "Box for 1 kg, with filler",
+        "box_2": "Box for 2 kg, with filler",
+        "box_5": "Box for 5 kg, with filler",
+        "box_10": "Box for 10 kg, with filler",
+        "locker_box_small": "Parcel locker box, small",
+        "locker_box_medium": "Parcel locker box, medium",
+        "locker_box_large": "Parcel locker box, large"
       }
     }
   },

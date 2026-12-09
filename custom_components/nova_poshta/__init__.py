@@ -20,16 +20,20 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_ENGLISH,
     CONF_SETTLEMENTS,
     DOMAIN,
+    PACKAGING,
 )
 from .coordinator import (
     InvalidAuth,
     NovaPoshtaCoordinator,
+    async_cancel_waybill,
+    async_send_parcel,
     parcels_store,
     statuses_store,
     tracked_store,
@@ -39,6 +43,22 @@ PLATFORMS = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 ATTR_CONFIG_ENTRY = "config_entry_id"
+SEND_PARCEL_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY): cv.string,
+        vol.Required("from_city"): cv.string,
+        vol.Required("from_branch"): cv.string,
+        vol.Required("to_city"): cv.string,
+        vol.Required("to_branch"): cv.string,
+        vol.Required("recipient_name"): cv.string,
+        vol.Required("recipient_phone"): cv.string,
+        vol.Required("weight"): vol.All(vol.Coerce(float), vol.Range(min=0.1)),
+        vol.Required("declared_value"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("description"): cv.string,
+        vol.Optional("payer", default="Sender"): vol.In(["Sender", "Recipient"]),
+        vol.Optional("packaging", default="none"): vol.In(["none", *PACKAGING]),
+    }
+)
 # A waybill number as people write it, "20 4516 0730 9011" included
 WAYBILL_NUMBER = vol.All(
     cv.string, lambda x: "".join(x.split()), vol.Match(r"^\d{11,14}$")
@@ -49,10 +69,19 @@ TRACK_SCHEMA = vol.Schema(
         vol.Required("number"): WAYBILL_NUMBER,
     }
 )
+CANCEL_WAYBILL_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY): cv.string,
+        vol.Required("number"): WAYBILL_NUMBER,
+    }
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the actions that follow a parcel by its number."""
+    """Register the actions that create and delete waybills.
+
+    Admin only: a waybill costs money once the parcel is handed over.
+    """
 
     def coordinator_for(call: ServiceCall) -> NovaPoshtaCoordinator:
         coordinators = hass.data.get(DOMAIN, {})
@@ -70,6 +99,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 translation_domain=DOMAIN, translation_key="pick_entry"
             )
         return next(iter(coordinators.values()))
+
+    async def send_parcel(call: ServiceCall) -> ServiceResponse:
+        fields = {k: v for k, v in call.data.items() if k != ATTR_CONFIG_ENTRY}
+        return await async_send_parcel(coordinator_for(call), **fields)
+
+    async def cancel_waybill(call: ServiceCall) -> None:
+        await async_cancel_waybill(coordinator_for(call), call.data["number"])
+
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "send_parcel",
+        send_parcel,
+        SEND_PARCEL_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass, DOMAIN, "cancel_waybill", cancel_waybill, CANCEL_WAYBILL_SCHEMA
+    )
 
     async def track_parcel(call: ServiceCall) -> ServiceResponse:
         return await coordinator_for(call).async_track(call.data["number"])

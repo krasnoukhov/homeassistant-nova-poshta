@@ -43,4 +43,19 @@ CREATED_STATUS_CODE = "1"
 DELETED_STATUS_CODE = "2"
 NOT_FOUND_STATUS_CODE = "3"
 
+# Packaging Nova Poshta can put a parcel in, by option: their name in Common.getPackList,
+# exactly as they spell it, mixed alphabets included (the C in C/13 is Cyrillic there)
+PACKAGING = {
+    "envelope_small": "Конверт з ПБ плівкою С/13 (150х215) мм",  # noqa: RUF001
+    "envelope_medium": "Конверт з ПБ плівкою D/14 (180х265) мм",  # noqa: RUF001
+    "box_0_5_flat": "Коробка (0,5 кг) пласка з наповнювачем",
+    "box_0_5": "Коробка (0,5кг) стандартна з наповнювачем",  # noqa: RUF001
+    "box_1": "Коробка (1 кг) стандартна з наповнювачем",
+    "box_2": "Коробка (2 кг) з наповнювачем",
+    "box_5": "Коробка (5 кг) з наповнювачем",
+    "box_10": "Коробка (10 кг) з наповнювачем",
+    "locker_box_small": "Коробка для поштомату (мала)",
+    "locker_box_medium": "Коробка для поштомату (середня)",
+    "locker_box_large": "Коробка для поштомату (велика)",
+}
 CREATED_DAYS = 30
