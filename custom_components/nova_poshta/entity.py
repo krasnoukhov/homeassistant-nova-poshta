@@ -16,4 +16,4 @@ class NovaPoshtaEntity(CoordinatorEntity[NovaPoshtaCoordinator]):
     def available(self) -> bool:
         """Keep showing the last known parcels while Nova Poshta doesn't answer."""
         # The Last update sensor tells how old they are
-        return self.coordinator.data is not None
+        return self.coordinator.data is not None and not self.coordinator.stale

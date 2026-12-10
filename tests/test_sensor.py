@@ -1,6 +1,7 @@
 """Tests for the Nova Poshta sensors."""
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from pytest_homeassistant_custom_component.common import (
     async_capture_events,
@@ -16,10 +17,12 @@ from homeassistant.util import dt as dt_util
 from custom_components.nova_poshta.const import (
     DOMAIN,
     EVENT_PARCEL_STATUS,
+    PARCELS_SAVE_INTERVAL,
     STORAGE_SAVE_DELAY,
 )
 
 from . import KYIV, ODESA, add_entry, parcel
+from .conftest import COORDINATOR
 
 
 def _registered(hass: HomeAssistant, entry, key: str) -> er.RegistryEntry:
@@ -273,7 +276,7 @@ async def test_failed_update_keeps_last_known_parcels(
 
 
 async def test_restart_during_outage_restores_parcels(
-    hass: HomeAssistant, mock_api, hass_storage
+    hass: HomeAssistant, mock_api, hass_storage, caplog
 ) -> None:
     """A restart while Nova Poshta is down shows what the last answer had."""
     entry = add_entry(hass)
@@ -295,6 +298,117 @@ async def test_restart_during_outage_restores_parcels(
     # The sensor shows the stored time, to the second
     last_update = hass.states.get("sensor.dmytro_last_update").state
     assert last_update[:19] == stored["answered"][:19]
+    # ...and the log says so, as the first refresh doesn't log its failure
+    assert (
+        "Nova Poshta doesn't answer (Server disconnected), showing the parcels as "
+        f"of {dt_util.parse_datetime(stored['answered'])}"
+    ) in caplog.text
+
+
+async def test_restart_while_unreachable_restores_parcels(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """A connection error before the first refresh restores the parcels too."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=STORAGE_SAVE_DELAY + 1)
+    )
+    await hass.async_block_till_done()
+
+    with patch(
+        f"{COORDINATOR}.async_validate_input", side_effect=ConnectionError("Timeout")
+    ):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state == "2"
+
+
+async def test_unchanged_parcels_are_saved_hourly(
+    hass: HomeAssistant, mock_api, hass_storage, freezer
+) -> None:
+    """The same parcels aren't written on every update, only once an hour."""
+    entry = add_entry(hass)
+    key = f"{DOMAIN}.{entry.entry_id}.parcels"
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=STORAGE_SAVE_DELAY + 1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    first = hass_storage[key]["data"]["answered"]
+
+    freezer.tick(timedelta(minutes=6))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=STORAGE_SAVE_DELAY + 1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass_storage[key]["data"]["answered"] == first
+
+    freezer.tick(timedelta(seconds=PARCELS_SAVE_INTERVAL))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=STORAGE_SAVE_DELAY + 1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass_storage[key]["data"]["answered"] != first
+
+
+async def test_removed_entry_forgets_parcels(
+    hass: HomeAssistant, mock_api, hass_storage
+) -> None:
+    """A write still pending when the entry goes doesn't bring the snapshot back."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=STORAGE_SAVE_DELAY + 1)
+    )
+    await hass.async_block_till_done()
+
+    assert f"{DOMAIN}.{entry.entry_id}.parcels" not in hass_storage
+    assert f"{DOMAIN}.{entry.entry_id}.statuses" not in hass_storage
+
+
+async def test_parcels_go_unavailable_after_a_day(
+    hass: HomeAssistant, mock_api, freezer
+) -> None:
+    """Parcels older than a day aren't shown; the time of the last answer is."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    answered = hass.states.get("sensor.dmytro_last_update").state
+
+    answer = mock_api.get_data.side_effect
+    mock_api.get_data.side_effect = UpdateFailed("Server disconnected")
+    freezer.tick(timedelta(hours=23, minutes=58))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state == "2"
+
+    # The next try fails too, past the day
+    freezer.tick(timedelta(minutes=6))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert (
+        hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state
+        == "unavailable"
+    )
+    assert hass.states.get("sensor.dmytro_last_update").state == answered
+
+    # Back once Nova Poshta answers
+    mock_api.get_data.side_effect = answer
+    freezer.tick(timedelta(minutes=6))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.dmytro_delivered_parcels_in_odesa_5").state == "2"
+    assert hass.states.get("sensor.dmytro_last_update").state != answered
 
 
 async def test_first_start_during_outage_retries(hass: HomeAssistant, mock_api) -> None:

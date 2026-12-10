@@ -33,6 +33,7 @@ from .const import (
     NOT_FOUND_STATUS_CODE,
     PARCELS_SAVE_INTERVAL,
     RECEIVED_STATUS_CODES,
+    STALE_AFTER,
     STORAGE_SAVE_DELAY,
     STORAGE_VERSION,
     UPDATE_INTERVAL,
@@ -73,6 +74,9 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # What is on disk for a restart during an outage, and since when
         self._saved_data: dict[str, Any] | None = None
         self._saved_at: datetime | None = None
+        self._parcels_store: Store[dict[str, Any]] | None = (
+            parcels_store(hass, config_entry.entry_id) if config_entry else None
+        )
         # {(direction, number): status code} as of the last update, None before it.
         # Kept in storage too, so that a change during a restart isn't missed.
         self._statuses: dict[tuple[str, str], str] | None = None
@@ -475,10 +479,10 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Keep the last answer on disk, for a restart while Nova Poshta is down.
 
         One snapshot, replaced when the parcels change. Otherwise it is only
-        rewritten once in a while, so the time of the last answer can be up to
-        that much too old after a power cut.
+        rewritten once in a while, so after a restart during an outage the time
+        of the last answer can be up to that much too old.
         """
-        if self.config_entry is None:
+        if self._parcels_store is None:
             return
         answered = self.last_success
         if (
@@ -488,21 +492,54 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return
         self._saved_data, self._saved_at = data, answered
-        parcels_store(self.hass, self.config_entry.entry_id).async_delay_save(
+        self._parcels_store.async_delay_save(
             lambda: {"answered": answered.isoformat(), "data": data},
             STORAGE_SAVE_DELAY,
         )
 
     async def async_restore(self) -> bool:
         """Take the last answer from disk; tell whether there was one."""
-        if self.config_entry is None:
+        if self._parcels_store is None:
             return False
-        stored = await parcels_store(self.hass, self.config_entry.entry_id).async_load()
+        stored = await self._parcels_store.async_load()
         if not stored:
             return False
         self.data = stored["data"]
         self.last_success = dt_util.parse_datetime(stored["answered"])
         return True
+
+    @property
+    def stale(self) -> bool:
+        """Tell whether the last answer is too old to show."""
+        return self.last_success is None or dt_util.utcnow() - self.last_success >= (
+            timedelta(seconds=STALE_AFTER)
+        )
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        # HA doesn't update the entities again while an outage goes on, so they
+        # wouldn't notice the parcels going stale
+        if not self.last_update_success and self.stale:
+            self.async_update_listeners()
+
+    async def async_shutdown(self) -> None:
+        """Write what is pending now, on unload.
+
+        A delayed write would otherwise land after the entry is removed and
+        bring its files back: removing them cancels only that Store's own write.
+        """
+        await super().async_shutdown()
+        if self._parcels_store is not None and self._saved_at is not None:
+            answered, data = self._saved_at, self._saved_data
+            await self._parcels_store.async_save(
+                {"answered": answered.isoformat(), "data": data}
+            )
+        if self._statuses_store is not None and self._statuses is not None:
+            await self._statuses_store.async_save(self._stored_statuses())
+
+    def _stored_statuses(self) -> dict[str, str]:
+        """Return the statuses as they are kept in storage."""
+        return {f"{x}:{y}": status for (x, y), status in (self._statuses or {}).items()}
 
     async def _load_statuses(self) -> None:
         """Recall the statuses from before the restart, once."""
@@ -546,8 +583,7 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 statuses[key] = status
         if self._statuses_store is not None and previous != statuses:
             self._statuses_store.async_delay_save(
-                lambda: {f"{x}:{y}": status for (x, y), status in statuses.items()},
-                STORAGE_SAVE_DELAY,
+                self._stored_statuses, STORAGE_SAVE_DELAY
             )
         if previous is None:
             # Nothing to compare the first update with

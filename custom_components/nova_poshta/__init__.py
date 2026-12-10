@@ -123,6 +123,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # reload.
         if not await coordinator.async_restore():
             raise ConfigEntryNotReady(str(error)) from error
+        _LOGGER.warning(
+            "Nova Poshta doesn't answer (%s), showing the parcels as of %s",
+            error,
+            coordinator.last_success,
+        )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 

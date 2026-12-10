@@ -282,6 +282,11 @@ class NovaPoshtaLastUpdateSensor(NovaPoshtaEntity, SensorEntity):
         )
 
     @property
+    def available(self) -> bool:
+        """Stay past the cap: this is how a long outage shows."""
+        return self.coordinator.last_success is not None
+
+    @property
     def native_value(self) -> StateType | datetime:
         """Return the state of the sensor."""
         return self.coordinator.last_success

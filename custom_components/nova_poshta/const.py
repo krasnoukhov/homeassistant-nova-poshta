@@ -8,6 +8,8 @@ UPDATE_INTERVAL = 300
 STORAGE_VERSION = 1
 STORAGE_SAVE_DELAY = 10
 PARCELS_SAVE_INTERVAL = 3600
+# How long the last known parcels are shown while Nova Poshta doesn't answer
+STALE_AFTER = 86400
 
 API_KEY = CONF_API_KEY
 CONF_SETTLEMENTS = "settlements"

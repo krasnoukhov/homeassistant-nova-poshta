@@ -43,8 +43,9 @@ themselves, like the parcel's `description` and the sender's name, stays as it i
 or event with no English yet falls back to Nova Poshta's own text. The English follows the
 Nova Post app: a warehouse is a "branch" there and a poshtomat a "parcel locker".
 
-While Nova Poshta doesn't answer, the sensors keep their last known parcels, also through
-a restart of Home Assistant. The **Last update** sensor has the time of its last answer.
+While Nova Poshta doesn't answer, the sensors keep their last known parcels for up to a
+day, also through a restart of Home Assistant; after that they become unavailable. The
+**Last update** sensor has the time of its last answer.
 
 ### React to status changes
 
