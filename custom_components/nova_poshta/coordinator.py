@@ -523,10 +523,10 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_update_listeners()
 
     async def async_shutdown(self) -> None:
-        """Write what is pending now, on unload.
+        """Write the snapshot now if it is pending, on unload.
 
         A delayed write would otherwise land after the entry is removed and
-        bring its files back: removing them cancels only that Store's own write.
+        bring the file back: removing it cancels only that Store's own write.
         """
         await super().async_shutdown()
         if self._parcels_store is not None and self._saved_at is not None:
@@ -534,12 +534,6 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._parcels_store.async_save(
                 {"answered": answered.isoformat(), "data": data}
             )
-        if self._statuses_store is not None and self._statuses is not None:
-            await self._statuses_store.async_save(self._stored_statuses())
-
-    def _stored_statuses(self) -> dict[str, str]:
-        """Return the statuses as they are kept in storage."""
-        return {f"{x}:{y}": status for (x, y), status in (self._statuses or {}).items()}
 
     async def _load_statuses(self) -> None:
         """Recall the statuses from before the restart, once."""
@@ -583,7 +577,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 statuses[key] = status
         if self._statuses_store is not None and previous != statuses:
             self._statuses_store.async_delay_save(
-                self._stored_statuses, STORAGE_SAVE_DELAY
+                lambda: {f"{x}:{y}": status for (x, y), status in statuses.items()},
+                STORAGE_SAVE_DELAY,
             )
         if previous is None:
             # Nothing to compare the first update with
