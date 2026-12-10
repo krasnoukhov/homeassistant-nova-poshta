@@ -157,13 +157,13 @@ async def test_status_event_for_new_parcel(hass: HomeAssistant) -> None:
     assert events[0].data["previous_status_code"] is None
 
 
-async def test_sent_parcels_failure_is_empty(hass: HomeAssistant) -> None:
+async def test_sent_parcels_failure_is_none(hass: HomeAssistant) -> None:
     """The incoming parcels don't depend on the sent ones."""
     coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
     coordinator._client = MagicMock()
     coordinator._client.send = AsyncMock(side_effect=APIRequestError("No access"))
 
-    assert await coordinator._get_sent_data() == []
+    assert await coordinator._get_sent_data() is None
 
 
 async def test_superseded_parcel_not_in_transit(hass: HomeAssistant) -> None:
@@ -515,7 +515,7 @@ async def test_delivery_to_pay_only_while_unpaid() -> None:
     assert parcel_details(seller_pays)["delivery_to_pay"] is None
 
 
-async def test_created_waybills_failure_is_empty(hass: HomeAssistant) -> None:
+async def test_created_waybills_failure_is_none(hass: HomeAssistant) -> None:
     """An account that can't list waybills still has its sent parcels."""
     coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
     coordinator._client = MagicMock()
@@ -523,4 +523,77 @@ async def test_created_waybills_failure_is_empty(hass: HomeAssistant) -> None:
         side_effect=APIRequestError("No access")
     )
 
-    assert await coordinator._get_created_data() == []
+    assert await coordinator._get_created_data() is None
+
+
+async def test_failed_list_fires_no_events_when_back(hass: HomeAssistant) -> None:
+    """Parcels of a list that failed once don't fire again as new when it's back."""
+    coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
+    events = async_capture_events(hass, EVENT_PARCEL_STATUS)
+    sent = [
+        parcel(str(x), ODESA, "7", status="9", document_type=None) for x in range(5)
+    ]
+    coordinator._tracked = ["20450000000004"]
+    tracked = [parcel("20450000000004", KYIV, "5", status="5")]
+
+    coordinator._fire_status_events({**response([]), "sent": sent, "tracked": tracked})
+    coordinator._fire_status_events(
+        {**response([]), "sent": [], "tracked": []}, {"sent", "tracked"}
+    )
+    coordinator._fire_status_events({**response([]), "sent": sent, "tracked": tracked})
+    await hass.async_block_till_done()
+
+    assert events == []
+
+
+async def test_status_events_of_a_return_go_away_from_us(hass: HomeAssistant) -> None:
+    """The return of a parcel we refused is in the incoming list, but fires as sent."""
+    coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
+    events = async_capture_events(hass, EVENT_PARCEL_STATUS)
+    refused = parcel("1", KYIV, "5", status="7")
+    back = parcel(
+        "2",
+        ODESA,
+        "7",
+        status="5",
+        document_type="Outgoing",
+        owner_document_type="CargoReturn",
+    )
+
+    coordinator._fire_status_events({**response([refused]), "sent": []})
+    refused.update(TrackingStatusCode="103", LinkedEWs=[{"Number": "2"}])
+    coordinator._fire_status_events({**response([refused, back]), "sent": []})
+    back["TrackingStatusCode"] = "7"
+    coordinator._fire_status_events({**response([refused, back]), "sent": []})
+    await hass.async_block_till_done()
+
+    assert [
+        (x.data["direction"], x.data["number"], x.data["status_code"]) for x in events
+    ] == [("incoming", "1", "103"), ("sent", "2", "5"), ("sent", "2", "7")]
+
+
+async def test_tracked_parcel_stays_out_of_warehouses(hass: HomeAssistant) -> None:
+    """A parcel tracked for someone else's phone is in transit, not delivered to us."""
+    coordinator = _coordinator(hass, [])
+    coordinator.data["tracked"] = [parcel("20450000000004", ODESA, "9", status="5")]
+
+    assert [x["Number"] for x in coordinator.incoming_in_transit] == ["20450000000004"]
+    assert coordinator.warehouses == []
+    assert coordinator.parcel_settlements == {}
+
+
+async def test_timeline_fetched_again_only_on_change(hass: HomeAssistant) -> None:
+    """A timeline is fetched again once its parcel moves, and kept if that fails."""
+    coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
+    stops = [{"state": "now", "event": "Departure"}]
+    coordinator._get_timeline = AsyncMock(return_value=stops)
+    moving = parcel("1", KYIV, "5", status="5")
+
+    assert await coordinator._cached_timeline(moving) == stops
+    assert await coordinator._cached_timeline(moving) == stops
+    assert coordinator._get_timeline.await_count == 1
+
+    moving["TrackingStatusCode"] = "6"
+    coordinator._get_timeline.return_value = []
+    assert await coordinator._cached_timeline(moving) == stops
+    assert coordinator._get_timeline.await_count == 2

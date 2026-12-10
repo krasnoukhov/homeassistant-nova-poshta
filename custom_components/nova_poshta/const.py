@@ -11,6 +11,8 @@ STORAGE_SAVE_DELAY = 10
 API_KEY = CONF_API_KEY
 CONF_SETTLEMENTS = "settlements"
 CONF_SEARCH = "search"
+# Put what the API says into English; off for entries made before it existed
+CONF_ENGLISH = "english"
 
 EVENT_PARCEL_STATUS = f"{DOMAIN}_parcel_status"
 

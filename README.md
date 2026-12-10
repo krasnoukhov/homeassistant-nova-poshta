@@ -34,9 +34,11 @@ shows: every stop passed, the current one and the planned ones, each with its `s
 `recipient`, the end of the trip the stop is at). `place` is for the name of the depot or
 sorting centre, which Nova Poshta leaves empty for now.
 
-Nova Poshta's API speaks Ukrainian only. When Home Assistant is set to another language,
-`status`, the timeline's `description` and the `from` and `to` settlements are given in
-English (the settlements in Nova Poshta's own Latin spelling). What people typed
+Nova Poshta's API speaks Ukrainian only. Turn on **Show in English** (at setup, or later
+under **Configure**) to get `status`, the timeline's `description` and the `from` and `to`
+settlements in English (the settlements in Nova Poshta's own Latin spelling). It starts on
+for a new entry when Home Assistant isn't set to Ukrainian, and stays off for entries made
+before it existed, so their attribute values don't change. What people typed
 themselves, like the parcel's `description` and the sender's name, stays as it is. A status
 or event with no English yet falls back to Nova Poshta's own text. The English follows the
 Nova Post app: a warehouse is a "branch" there and a poshtomat a "parcel locker".
@@ -45,7 +47,9 @@ Nova Post app: a warehouse is a "branch" there and a poshtomat a "parcel locker"
 
 Whenever a parcel changes status, the `nova_poshta_parcel_status` event fires with the same
 fields as `details` except the `timeline`, plus `direction` (`incoming` or `sent`),
-`previous_status_code` and `entry_id`:
+`previous_status_code` and `entry_id`. `direction` is where the parcel is going: the return
+of a parcel you refused is `sent`, though Nova Poshta lists it among your incoming ones.
+Events fire for parcels in every settlement, not only the tracked ones:
 
 ```yml
 alias: Parcel arrived
@@ -70,9 +74,10 @@ mode: queued
 Nova Poshta's lists only show you an incoming parcel once the sender has handed it over.
 Before that, a waybill the sender has created is invisible to the integration, though the
 Nova Post app shows it. **Track a parcel** (`nova_poshta.track_parcel`) follows one by its
-number: it joins the incoming parcels at once, with its status, contents, sender and
-destination, and is followed through public tracking until the lists have it, or it's
-received or deleted. **Stop tracking a parcel** (`nova_poshta.stop_tracking_parcel`) ends
+number: it joins the incoming parcels in transit at once, with its status, contents, sender
+and destination, and is followed through public tracking until the lists have it, or it's
+received or deleted. Until then it shows whatever its settlement, and adds no warehouse
+sensor, so a parcel tracked for someone else's phone isn't counted as delivered to you. **Stop tracking a parcel** (`nova_poshta.stop_tracking_parcel`) ends
 that early. The numbers followed are kept across restarts. Such a parcel also has
 `warehouse_kind` (`branch` or `parcel locker`), since no stop of its timeline says yet.
 

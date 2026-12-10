@@ -12,6 +12,7 @@ import httpx
 from novaposhta.client import APIRequestError, InvalidAPIKeyError, NovaPoshtaApi
 from translitua import UkrainianSimple, translit
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
@@ -51,13 +52,20 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data: dict[str, Any],
         hass: HomeAssistant,
         settlements: dict[str, str] | None = None,
+        english: bool = False,
+        config_entry: ConfigEntry | None = None,
     ) -> None:
         """Initialize.
 
         settlements maps the refs of the settlements to track to their names;
-        empty means track all of them.
+        empty means track all of them. english puts what the API says, which is
+        Ukrainian only, into English.
         """
         self.settlements = dict(settlements or {})
+        self.english = english
+        # {number: ((status, update date), timeline)}, so a timeline is fetched
+        # again only when its parcel changed
+        self._timelines: dict[str, tuple[tuple[Any, Any], list[dict[str, Any]]]] = {}
         # {(direction, number): status code} as of the last update, None before it.
         # Kept in storage too, so that a change during a restart isn't missed.
         self._statuses: dict[tuple[str, str], str] | None = None
@@ -83,6 +91,7 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER,
             name=DOMAIN,
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
+            config_entry=config_entry,
         )
 
     async def _send(self, client_lambda: Callable[[Any], Any]) -> dict[str, Any]:
@@ -137,11 +146,18 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except ConnectionError as http_error:
             raise UpdateFailed(str(http_error)) from http_error
 
-    async def _get_sent_data(self) -> list[dict]:
+    async def async_list_parcels(self) -> None:
+        """Fetch only the incoming list, which is enough to suggest settlements."""
+        try:
+            self.data = await self._get_data()
+        except (UpdateFailed, InvalidAuth) as error:
+            _LOGGER.debug("Parcels are unavailable: %s", error)
+
+    async def _get_sent_data(self) -> list[dict] | None:
         """Get the parcels sent from the account's phone number.
 
-        They only add to the incoming ones, so a failure here is an empty list
-        rather than a failed update.
+        They only add to the incoming ones, so a failure here is None rather
+        than a failed update.
         """
         try:
             today = date.today()
@@ -157,16 +173,16 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     },
                 )
             )
-            return response["data"][0]["result"]
+            return response["data"][0]["result"] if response["data"] else []
         except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
             _LOGGER.debug("Sent parcels are unavailable: %s", error)
-            return []
+            return None
 
-    async def _get_created_data(self) -> list[dict]:
+    async def _get_created_data(self) -> list[dict] | None:
         """Get the waybills created in the account for parcels not handed over yet.
 
         They come from the account's own list of waybills, in the shape of the
-        sent parcels. A failure here is an empty list too.
+        sent parcels. A failure here is None too.
         """
         try:
             today = date.today()
@@ -186,23 +202,38 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ]
         except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
             _LOGGER.debug("Created waybills are unavailable: %s", error)
-            return []
+            return None
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Get new sensor data for Nova Poshta component."""
         data = await self._get_data()
-        data["sent"] = await self._get_sent_data()
+        # The lists that failed this time, whose statuses carry over
+        unavailable: set[str] = set()
+        sent = await self._get_sent_data()
+        created = await self._get_created_data()
+        if sent is None or created is None:
+            unavailable.add("sent")
+        data["sent"] = sent or []
         # A waybill isn't among the sent parcels until the parcel is handed over
         known = {x["Number"] for x in data["sent"]}
-        data["sent"] += [
-            x for x in await self._get_created_data() if x["Number"] not in known
-        ]
-        await self._add_tracked(data)
+        data["sent"] += [x for x in created or [] if x["Number"] not in known]
+        tracked = await self._get_tracked(
+            {x["Number"] for x in data["data"][0]["result"]}
+        )
+        if tracked is None:
+            unavailable.add("tracked")
+        data["tracked"] = tracked or []
         await self._load_statuses()
-        self._fire_status_events(data)
-        active = self._active(data["data"][0]["result"], data["sent"])
+        self._fire_status_events(data, unavailable)
+        active = self._active(data["data"][0]["result"], data["sent"], data["tracked"])
         data["timelines"] = {
-            x["Number"]: await self._get_timeline(x["Number"]) for _, x in active
+            x["Number"]: await self._cached_timeline(x) for _, x in active
+        }
+        # Parcels no longer on their way need no timeline kept
+        self._timelines = {
+            number: self._timelines[number]
+            for number in data["timelines"]
+            if number in self._timelines
         }
         if self.english:
             await self._learn_latin_names(x for _, x in active)
@@ -252,9 +283,21 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         For a parcel the sender hasn't handed over yet: Nova Poshta's lists only
         show it to the recipient once it's handed over. Answers its details.
         """
-        found = await self._get_tracked_data([number])
+        try:
+            found = await self._get_tracked_data([number])
+        except ConnectionError as error:
+            # An explicit action, so say what went wrong rather than "not found"
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="cannot_track",
+                translation_placeholders={"number": number, "error": str(error)},
+            ) from error
         if not found or found[0]["TrackingStatusCode"] == NOT_FOUND_STATUS_CODE:
-            raise HomeAssistantError(f"Nova Poshta doesn't know parcel {number}")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="unknown_parcel",
+                translation_placeholders={"number": number},
+            )
         tracked = await self._tracked_numbers()
         if number not in tracked:
             tracked.append(number)
@@ -270,20 +313,23 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._save_tracked()
             await self.async_request_refresh()
 
-    async def _add_tracked(self, data: dict[str, Any]) -> None:
-        """Put the parcels followed by number among the incoming ones.
+    async def _get_tracked(self, listed: set[str]) -> list[dict[str, Any]] | None:
+        """Get the parcels followed by number that the incoming list lacks.
 
-        A parcel stops being followed once the incoming list has it, or once it
-        is received, deleted or unknown.
+        They are kept apart from the account's own lists: a parcel tracked for
+        someone else's phone never joins them. A parcel stops being followed once
+        the incoming list has it, or once it is received, deleted or unknown. A
+        failure here is None, like the other extra lists.
         """
         tracked = await self._tracked_numbers()
         if not tracked:
-            return
-        incoming = data["data"][0]["result"]
-        listed = {x["Number"] for x in incoming}
+            return []
         done = {NOT_FOUND_STATUS_CODE, DELETED_STATUS_CODE} | RECEIVED_STATUS_CODES
-        rows = await self._get_tracked_data([x for x in tracked if x not in listed])
-        incoming += [x for x in rows if x["TrackingStatusCode"] not in done]
+        try:
+            rows = await self._get_tracked_data([x for x in tracked if x not in listed])
+        except (ConnectionError, InvalidAuth) as error:
+            _LOGGER.debug("Tracking by number is unavailable: %s", error)
+            return None
         keep = [
             x
             for x in tracked
@@ -295,11 +341,13 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if keep != tracked:
             self._tracked = keep
             await self._save_tracked()
+        return [x for x in rows if x["TrackingStatusCode"] not in done]
 
     async def _get_tracked_data(self, numbers: list[str]) -> list[dict[str, Any]]:
         """Track parcels by number, in the shape of the incoming list.
 
-        A failure here is no parcels, like the other extra lists.
+        Raises ConnectionError (APIError for an answer of the wrong shape) or
+        InvalidAuth: the callers decide what a failure means.
         """
         if not numbers:
             return []
@@ -319,9 +367,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             )
             return [tracked_parcel(x) for x in response["data"]]
-        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
-            _LOGGER.debug("Tracking by number is unavailable: %s", error)
-            return []
+        except (LookupError, TypeError) as error:
+            raise APIError(f"Unexpected answer: {error!r}") from error
 
     async def _get_own_phone(self) -> str:
         """Get the account's phone, from its sender contact."""
@@ -342,6 +389,24 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         return response["data"][0]["Phones"]
 
+    async def _cached_timeline(self, parcel: dict) -> list[dict[str, Any]]:
+        """Get a parcel's timeline, again only when its status or update date moved.
+
+        An empty timeline, which is also what a failure gives, is not kept.
+        """
+        number = parcel["Number"]
+        version = (parcel["TrackingStatusCode"], parcel.get("TrackingUpdateDate"))
+        cached = self._timelines.get(number)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+        timeline = await self._get_timeline(number)
+        if timeline:
+            self._timelines[number] = (version, timeline)
+        elif cached is not None:
+            # Keep the last one known rather than show none
+            return cached[1]
+        return timeline
+
     async def _get_timeline(self, number: str) -> list[dict[str, Any]]:
         """Get the stops of a parcel: the ones passed, the current one and the planned.
 
@@ -361,15 +426,6 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Timeline of %s is unavailable: %s", number, error)
             return []
 
-    @property
-    def english(self) -> bool:
-        """Tell whether to put what the API says into English.
-
-        The API speaks Ukrainian only, which is right for a Home Assistant in
-        Ukrainian and of little use for one in any other language.
-        """
-        return self.hass.config.language != "uk"
-
     def details(self, parcel: dict) -> dict[str, Any]:
         """Describe a parcel, with its timeline if it has one."""
         return {
@@ -378,22 +434,32 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "warehouse_kind": parcel.get("WarehouseKind"),
         }
 
-    def _active(self, incoming: list[dict], sent: list[dict]) -> list[tuple[str, dict]]:
+    def _active(
+        self, incoming: list[dict], sent: list[dict], tracked: list[dict]
+    ) -> list[tuple[str, dict]]:
         """Retrieve the parcels that aren't received yet, each with its direction."""
         # A tracked number can be a waybill the sender hasn't handed over yet
         active = IN_TRANSIT_STATUS_CODES | WAITING_STATUS_CODES | {CREATED_STATUS_CODE}
         to_us = self._numbers_to_us(incoming)
-        return [
-            ("incoming", x)
-            for x in self._live(incoming)
-            if x["Number"] in to_us
-            and x["TrackingStatusCode"] in active
-            and (
-                not self.settlements
-                or x["SettlmentAddressData"]["RecipientSettlementRef"]
-                in self.settlements
-            )
-        ] + [("sent", x) for x in self._live(sent) if x["TrackingStatusCode"] in active]
+        return (
+            [
+                ("incoming", x)
+                for x in self._live(incoming)
+                if x["Number"] in to_us
+                and x["TrackingStatusCode"] in active
+                and (
+                    not self.settlements
+                    or x["SettlmentAddressData"]["RecipientSettlementRef"]
+                    in self.settlements
+                )
+            ]
+            + [("incoming", x) for x in tracked if x["TrackingStatusCode"] in active]
+            + [
+                ("sent", x)
+                for x in self._live(sent)
+                if x["TrackingStatusCode"] in active
+            ]
+        )
 
     async def _load_statuses(self) -> None:
         """Recall the statuses from before the restart, once."""
@@ -407,14 +473,34 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
 
     @callback
-    def _fire_status_events(self, data: dict[str, Any]) -> None:
-        """Fire an event for every parcel whose status changed since the last update."""
+    def _fire_status_events(
+        self, data: dict[str, Any], unavailable: Iterable[str] = ()
+    ) -> None:
+        """Fire an event for every parcel whose status changed since the last update.
+
+        Statuses are kept by the list a parcel comes from: "incoming" (with the
+        parcels followed by number, which join that list later) or "sent".
+        unavailable names the lists that failed this time ("sent", "tracked"):
+        their parcels keep their last statuses, so that they don't fire again
+        as new once the list is back.
+        """
+        incoming = data["data"][0]["result"]
+        tracked = data.get("tracked", [])
         parcels = {
-            **{("incoming", x["Number"]): x for x in data["data"][0]["result"]},
+            **{("incoming", x["Number"]): x for x in incoming + tracked},
             **{("sent", x["Number"]): x for x in data["sent"]},
         }
         statuses = {key: x["TrackingStatusCode"] for key, x in parcels.items()}
         previous, self._statuses = self._statuses, statuses
+        unavailable = set(unavailable)
+        followed = set(self._tracked or [])
+        for key, status in (previous or {}).items():
+            source, number = key
+            if key not in statuses and (
+                (source == "sent" and "sent" in unavailable)
+                or (number in followed and "tracked" in unavailable)
+            ):
+                statuses[key] = status
         if self._statuses_store is not None and previous != statuses:
             self._statuses_store.async_delay_save(
                 lambda: {f"{x}:{y}": status for (x, y), status in statuses.items()},
@@ -424,10 +510,16 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Nothing to compare the first update with
             return
 
+        # Returns and our own redirects come in the incoming list too, so the
+        # direction is where the parcel goes, as for the sensors
+        to_us = self._numbers_to_us(incoming) | {x["Number"] for x in tracked}
         for key, status in statuses.items():
-            if previous.get(key) == status:
+            if previous.get(key) == status or key not in parcels:
                 continue
-            direction, _ = key
+            source, number = key
+            direction = (
+                "incoming" if source == "incoming" and number in to_us else "sent"
+            )
             self.hass.bus.async_fire(
                 EVENT_PARCEL_STATUS,
                 {
@@ -451,8 +543,17 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self.data.get("sent", [])
 
     @property
+    def tracked_parcels(self) -> list[dict]:
+        """Retrieve the parcels followed by number that the lists don't have yet."""
+        return self.data.get("tracked", [])
+
+    @property
     def incoming_in_transit(self) -> list[dict]:
-        """Retrieve parcels on their way to the tracked settlements."""
+        """Retrieve parcels on their way to the tracked settlements.
+
+        Parcels followed by number join them whatever their settlement: someone
+        asked for each of them by hand.
+        """
         to_us = self._numbers_to_us(self.parcels)
         return [
             x
@@ -465,6 +566,11 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 or x["SettlmentAddressData"]["RecipientSettlementRef"]
                 in self.settlements
             )
+        ] + [
+            x
+            for x in self.tracked_parcels
+            if x["TrackingStatusCode"]
+            in IN_TRANSIT_STATUS_CODES | {CREATED_STATUS_CODE}
         ]
 
     @property

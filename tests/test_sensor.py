@@ -161,7 +161,7 @@ async def test_latin_names_are_looked_up_once(hass: HomeAssistant, mock_api) -> 
     """A parcel on its way gets Nova Poshta's spelling of where it goes."""
     mock_api.parcels += [parcel("4", KYIV, "5", status="5")]
     mock_api.latin_names = {KYIV[0]: "Kyiv City"}
-    entry = add_entry(hass)
+    entry = add_entry(hass, english=True)
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -249,3 +249,19 @@ async def test_created_waybill_is_a_sent_parcel(hass: HomeAssistant, mock_api) -
         ("10", "4"),
         ("11", "1"),
     ]
+
+
+async def test_english_is_off_for_existing_entries(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """An entry from before the English option keeps Nova Poshta's own values."""
+    mock_api.parcels += [parcel("4", KYIV, "5", status="5")]
+    mock_api.latin_names = {KYIV[0]: "Kyiv City"}
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert (details[0]["status"], details[0]["to"]) == ("Статус", "Київ")

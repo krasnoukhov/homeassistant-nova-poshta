@@ -23,6 +23,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    CONF_ENGLISH,
     CONF_SETTLEMENTS,
     DOMAIN,
 )
@@ -57,11 +58,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         entry_id = call.data.get(ATTR_CONFIG_ENTRY)
         if entry_id:
             if entry_id not in coordinators:
-                raise ServiceValidationError(f"No loaded Nova Poshta entry {entry_id}")
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="entry_not_loaded",
+                    translation_placeholders={"entry_id": entry_id},
+                )
             return coordinators[entry_id]
         if len(coordinators) != 1:
             raise ServiceValidationError(
-                "Pick the Nova Poshta entry: there isn't exactly one loaded"
+                translation_domain=DOMAIN, translation_key="pick_entry"
             )
         return next(iter(coordinators.values()))
 
@@ -100,6 +105,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data,
         hass,
         entry.options.get(CONF_SETTLEMENTS),
+        entry.options.get(CONF_ENGLISH, False),
+        config_entry=entry,
     )
 
     try:

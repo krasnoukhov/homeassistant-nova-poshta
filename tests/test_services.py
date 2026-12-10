@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.nova_poshta.const import DOMAIN
-from custom_components.nova_poshta.coordinator import tracked_parcel
+from custom_components.nova_poshta.coordinator import APIError, tracked_parcel
 
 from . import KYIV, add_entry, parcel
 
@@ -89,3 +89,20 @@ async def test_unknown_number_is_refused(hass: HomeAssistant, mock_api) -> None:
                 blocking=True,
                 return_response=True,
             )
+
+
+async def test_tracking_failure_says_why(hass: HomeAssistant, mock_api) -> None:
+    """A failed lookup isn't reported as an unknown parcel."""
+    failing = AsyncMock(side_effect=APIError("API error: No access"))
+    with patch(f"{COORDINATOR}._get_tracked_data", failing):
+        await _setup(hass)
+        with pytest.raises(HomeAssistantError) as error:
+            await hass.services.async_call(
+                DOMAIN,
+                "track_parcel",
+                {"number": "20450000000009"},
+                blocking=True,
+                return_response=True,
+            )
+
+    assert error.value.translation_key == "cannot_track"

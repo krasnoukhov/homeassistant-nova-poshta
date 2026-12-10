@@ -7,6 +7,7 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.nova_poshta.const import (
     API_KEY,
+    CONF_ENGLISH,
     CONF_SEARCH,
     CONF_SETTLEMENTS,
     DOMAIN,
@@ -66,7 +67,10 @@ async def test_setup_tracks_picked_settlements(hass: HomeAssistant, mock_api) ->
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {API_KEY: "test-key"}
-    assert result["options"] == {CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]}}
+    assert result["options"] == {
+        CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]},
+        CONF_ENGLISH: True,
+    }
     assert hass.states.get(NEW_KYIV_5).state == "1"
     assert hass.states.get(NEW_ODESA_5) is None
 
@@ -77,7 +81,7 @@ async def test_setup_tracks_all_by_default(hass: HomeAssistant, mock_api) -> Non
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
 
-    assert result["options"] == {CONF_SETTLEMENTS: {}}
+    assert result["options"] == {CONF_SETTLEMENTS: {}, CONF_ENGLISH: True}
     assert hass.states.get(NEW_KYIV_5).state == "1"
     assert hass.states.get(NEW_ODESA_5).state == "2"
 
@@ -115,7 +119,8 @@ async def test_setup_adds_searched_settlement(hass: HomeAssistant, mock_api) -> 
         CONF_SETTLEMENTS: {
             KYIV[0]: KYIV[1],
             IVANO_FRANKIVSK[0]: IVANO_FRANKIVSK[1],
-        }
+        },
+        CONF_ENGLISH: True,
     }
 
 
@@ -149,7 +154,8 @@ async def test_options_untrack_settlement(hass: HomeAssistant, mock_api) -> None
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]}}
+    # An entry from before the English option keeps Nova Poshta's Ukrainian
+    assert entry.options == {CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]}, CONF_ENGLISH: False}
     assert hass.states.get(KYIV_5).state == "1"
     assert hass.states.get(ODESA_5) is None
     assert er.async_get(hass).async_get(ODESA_5) is None
@@ -169,3 +175,15 @@ async def test_options_start_from_tracked(hass: HomeAssistant, mock_api) -> None
         ODESA[0]: "Odesa",
     }
     assert _picked(result) == [IVANO_FRANKIVSK[0]]
+
+
+async def test_setup_in_ukrainian_leaves_english_off(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """English is offered by default only where Home Assistant isn't Ukrainian."""
+    hass.config.language = "uk"
+    result = await _start_setup(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+
+    assert result["options"] == {CONF_SETTLEMENTS: {}, CONF_ENGLISH: False}

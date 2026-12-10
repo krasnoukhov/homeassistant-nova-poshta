@@ -12,10 +12,12 @@
         "description": "Pick the settlements whose warehouses to track; sensors for other settlements are deleted. Pick none to track all of them.",
         "data": {
           "settlements": "Settlements",
-          "search": "Add a settlement"
+          "search": "Add a settlement",
+          "english": "Show in English"
         },
         "data_description": {
-          "search": "Type its name in Ukrainian, e.g. Київ, and submit to search."
+          "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
+          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes."
         }
       },
       "search": {
@@ -42,10 +44,12 @@
         "description": "Pick the settlements whose warehouses to track; sensors for other settlements are deleted. Pick none to track all of them.",
         "data": {
           "settlements": "Settlements",
-          "search": "Add a settlement"
+          "search": "Add a settlement",
+          "english": "Show in English"
         },
         "data_description": {
-          "search": "Type its name in Ukrainian, e.g. Київ, and submit to search."
+          "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
+          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes."
         }
       },
       "search": {
@@ -89,6 +93,20 @@
           "description": "The 14-digit number, from the sender or the app."
         }
       }
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "No loaded Nova Poshta entry {entry_id}"
+    },
+    "pick_entry": {
+      "message": "Pick the Nova Poshta entry: there isn't exactly one loaded"
+    },
+    "unknown_parcel": {
+      "message": "Nova Poshta doesn't know parcel {number}"
+    },
+    "cannot_track": {
+      "message": "Couldn't track parcel {number}: {error}"
     }
   }
 }
