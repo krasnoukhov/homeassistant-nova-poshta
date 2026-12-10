@@ -4,7 +4,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant
 
-from custom_components.nova_poshta.const import API_KEY, CONF_SETTLEMENTS, DOMAIN
+from custom_components.nova_poshta.const import (
+    API_KEY,
+    CONF_ENGLISH,
+    CONF_SETTLEMENTS,
+    DOMAIN,
+)
 
 KYIV = ("kyiv-ref", "Київ")
 ODESA = ("odesa-ref", "Одеса")
@@ -52,15 +57,20 @@ def response(parcels: list[dict]) -> dict:
 
 
 def add_entry(
-    hass: HomeAssistant, settlements: dict[str, str] | None = None
+    hass: HomeAssistant,
+    settlements: dict[str, str] | None = None,
+    english: bool = False,
 ) -> MockConfigEntry:
     """Add a Dmytro entry, tracking the given settlements or all of them."""
+    options = {} if settlements is None else {CONF_SETTLEMENTS: settlements}
+    if english:
+        options[CONF_ENGLISH] = True
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Dmytro",
         unique_id="test-key",
         data={API_KEY: "test-key"},
-        options={} if settlements is None else {CONF_SETTLEMENTS: settlements},
+        options=options,
     )
     entry.add_to_hass(hass)
     return entry

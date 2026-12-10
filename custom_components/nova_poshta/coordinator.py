@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 import logging
 from typing import Any
@@ -12,19 +12,31 @@ import httpx
 from novaposhta.client import APIRequestError, InvalidAPIKeyError, NovaPoshtaApi
 from translitua import UkrainianSimple, translit
 
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     API_KEY,
+    CREATED_DAYS,
+    CREATED_STATUS_CODE,
+    DELETED_STATUS_CODE,
     DOMAIN,
+    EVENT_PARCEL_STATUS,
     GONE_STATUS_CODES,
     HTTP_TIMEOUT,
     IN_TRANSIT_STATUS_CODES,
+    NOT_FOUND_STATUS_CODE,
+    RECEIVED_STATUS_CODES,
+    STORAGE_SAVE_DELAY,
+    STORAGE_VERSION,
     UPDATE_INTERVAL,
+    WAITING_STATUS_CODES,
 )
+from .texts import COUNTERPARTIES, event_text, status_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,13 +52,31 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data: dict[str, Any],
         hass: HomeAssistant,
         settlements: dict[str, str] | None = None,
+        english: bool = False,
+        config_entry: ConfigEntry | None = None,
     ) -> None:
         """Initialize.
 
         settlements maps the refs of the settlements to track to their names;
-        empty means track all of them.
+        empty means track all of them. english puts what the API says, which is
+        Ukrainian only, into English.
         """
         self.settlements = dict(settlements or {})
+        self.english = english
+        # {number: ((status, update date), timeline)}, so a timeline is fetched
+        # again only when its parcel changed
+        self._timelines: dict[str, tuple[tuple[Any, Any], list[dict[str, Any]]]] = {}
+        # {(direction, number): status code} as of the last update, None before it.
+        # Kept in storage too, so that a change during a restart isn't missed.
+        self._statuses: dict[tuple[str, str], str] | None = None
+        self._statuses_store: Store[dict[str, str]] | None = None
+        # {settlement ref: its name in Latin letters}, looked up once
+        self._latin_names: dict[str, str] = {}
+        # Parcel numbers followed by hand until the account's lists have them,
+        # kept in storage; None until loaded
+        self._tracked: list[str] | None = None
+        # The account's own phone, which public tracking wants; looked up once
+        self._phone: str | None = None
         async_http_client = AsyncHttpClientWrapper(get_async_client(hass))
         self._client = NovaPoshtaApi(
             data[API_KEY],
@@ -61,6 +91,7 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER,
             name=DOMAIN,
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
+            config_entry=config_entry,
         )
 
     async def _send(self, client_lambda: Callable[[Any], Any]) -> dict[str, Any]:
@@ -115,9 +146,391 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except ConnectionError as http_error:
             raise UpdateFailed(str(http_error)) from http_error
 
+    async def async_list_parcels(self) -> None:
+        """Fetch only the incoming list, which is enough to suggest settlements."""
+        try:
+            self.data = await self._get_data()
+        except (UpdateFailed, InvalidAuth) as error:
+            _LOGGER.debug("Parcels are unavailable: %s", error)
+
+    async def _get_sent_data(self) -> list[dict] | None:
+        """Get the parcels sent from the account's phone number.
+
+        They only add to the incoming ones, so a failure here is None rather
+        than a failed update.
+        """
+        try:
+            today = date.today()
+            # The client has no method for this call yet, hence the plain send
+            response = await self._send(
+                lambda: self._client.send(
+                    "InternetDocument",
+                    "getOutgoingDocumentsByPhone",
+                    {
+                        "DateFrom": f"{(today - timedelta(days=180)).strftime('%d.%m.%Y')} 00:00:00",
+                        "DateTo": f"{(today + timedelta(days=1)).strftime('%d.%m.%Y')} 00:00:00",
+                        "Limit": "100",
+                    },
+                )
+            )
+            return response["data"][0]["result"] if response["data"] else []
+        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
+            _LOGGER.debug("Sent parcels are unavailable: %s", error)
+            return None
+
+    async def _get_created_data(self) -> list[dict] | None:
+        """Get the waybills created in the account for parcels not handed over yet.
+
+        They come from the account's own list of waybills, in the shape of the
+        sent parcels. A failure here is None too.
+        """
+        try:
+            today = date.today()
+            response = await self._send(
+                lambda: self._client.internet_document.get_document_list(
+                    date_time_from=(today - timedelta(days=CREATED_DAYS)).strftime(
+                        "%d.%m.%Y"
+                    ),
+                    date_time_to=(today + timedelta(days=1)).strftime("%d.%m.%Y"),
+                    get_full_list=1,
+                )
+            )
+            return [
+                created_parcel(x)
+                for x in response["data"]
+                if str(x.get("StateId")) == CREATED_STATUS_CODE
+            ]
+        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
+            _LOGGER.debug("Created waybills are unavailable: %s", error)
+            return None
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Get new sensor data for Nova Poshta component."""
-        return await self._get_data()
+        data = await self._get_data()
+        # The lists that failed this time, whose statuses carry over
+        unavailable: set[str] = set()
+        sent = await self._get_sent_data()
+        created = await self._get_created_data()
+        if sent is None or created is None:
+            unavailable.add("sent")
+        data["sent"] = sent or []
+        # A waybill isn't among the sent parcels until the parcel is handed over
+        known = {x["Number"] for x in data["sent"]}
+        data["sent"] += [x for x in created or [] if x["Number"] not in known]
+        tracked = await self._get_tracked(
+            {x["Number"] for x in data["data"][0]["result"]}
+        )
+        if tracked is None:
+            unavailable.add("tracked")
+        data["tracked"] = tracked or []
+        await self._load_statuses()
+        self._fire_status_events(data, unavailable)
+        active = self._active(data["data"][0]["result"], data["sent"], data["tracked"])
+        data["timelines"] = {
+            x["Number"]: await self._cached_timeline(x) for _, x in active
+        }
+        # Parcels no longer on their way need no timeline kept
+        self._timelines = {
+            number: self._timelines[number]
+            for number in data["timelines"]
+            if number in self._timelines
+        }
+        if self.english:
+            await self._learn_latin_names(x for _, x in active)
+        return data
+
+    async def _get_latin_name(self, ref: str) -> str | None:
+        """Get the name of a settlement the way Nova Poshta spells it in Latin letters."""
+        try:
+            response = await self._send(
+                lambda: self._client.address.get_settlements(ref=ref, limit=1)
+            )
+            return response["data"][0]["DescriptionTranslit"] or None
+        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
+            _LOGGER.debug("Latin name of %s is unavailable: %s", ref, error)
+            return None
+
+    async def _learn_latin_names(self, parcels: Iterable[dict]) -> None:
+        """Look up the Latin names of the settlements the parcels go between."""
+        for parcel in parcels:
+            address = parcel.get("SettlmentAddressData") or {}
+            for key in ("SenderSettlementRef", "RecipientSettlementRef"):
+                ref = address.get(key)
+                if ref and ref not in self._latin_names:
+                    name = await self._get_latin_name(ref)
+                    if name:
+                        self._latin_names[ref] = name
+
+    async def _tracked_numbers(self) -> list[str]:
+        if self._tracked is None:
+            stored = None
+            if self.config_entry is not None:
+                stored = await tracked_store(
+                    self.hass, self.config_entry.entry_id
+                ).async_load()
+            self._tracked = list(stored or [])
+        return self._tracked
+
+    async def _save_tracked(self) -> None:
+        if self.config_entry is not None:
+            await tracked_store(self.hass, self.config_entry.entry_id).async_save(
+                self._tracked
+            )
+
+    async def async_track(self, number: str) -> dict[str, Any]:
+        """Follow a parcel by its number until the account's lists have it.
+
+        For a parcel the sender hasn't handed over yet: Nova Poshta's lists only
+        show it to the recipient once it's handed over. Answers its details.
+        """
+        try:
+            found = await self._get_tracked_data([number])
+        except ConnectionError as error:
+            # An explicit action, so say what went wrong rather than "not found"
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="cannot_track",
+                translation_placeholders={"number": number, "error": str(error)},
+            ) from error
+        if not found or found[0]["TrackingStatusCode"] == NOT_FOUND_STATUS_CODE:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="unknown_parcel",
+                translation_placeholders={"number": number},
+            )
+        tracked = await self._tracked_numbers()
+        if number not in tracked:
+            tracked.append(number)
+            await self._save_tracked()
+        await self.async_request_refresh()
+        return parcel_details(found[0], self.english, self._latin_names)
+
+    async def async_stop_tracking(self, number: str) -> None:
+        """Stop following a parcel by number."""
+        tracked = await self._tracked_numbers()
+        if number in tracked:
+            tracked.remove(number)
+            await self._save_tracked()
+            await self.async_request_refresh()
+
+    async def _get_tracked(self, listed: set[str]) -> list[dict[str, Any]] | None:
+        """Get the parcels followed by number that the incoming list lacks.
+
+        They are kept apart from the account's own lists: a parcel tracked for
+        someone else's phone never joins them. A parcel stops being followed once
+        the incoming list has it, or once it is received, deleted or unknown. A
+        failure here is None, like the other extra lists.
+        """
+        tracked = await self._tracked_numbers()
+        if not tracked:
+            return []
+        done = {NOT_FOUND_STATUS_CODE, DELETED_STATUS_CODE} | RECEIVED_STATUS_CODES
+        try:
+            rows = await self._get_tracked_data([x for x in tracked if x not in listed])
+        except (ConnectionError, InvalidAuth) as error:
+            _LOGGER.debug("Tracking by number is unavailable: %s", error)
+            return None
+        keep = [
+            x
+            for x in tracked
+            if x not in listed
+            and not any(
+                y["Number"] == x and y["TrackingStatusCode"] in done for y in rows
+            )
+        ]
+        if keep != tracked:
+            self._tracked = keep
+            await self._save_tracked()
+        return [x for x in rows if x["TrackingStatusCode"] not in done]
+
+    async def _get_tracked_data(self, numbers: list[str]) -> list[dict[str, Any]]:
+        """Track parcels by number, in the shape of the incoming list.
+
+        Raises ConnectionError (APIError for an answer of the wrong shape) or
+        InvalidAuth: the callers decide what a failure means.
+        """
+        if not numbers:
+            return []
+        try:
+            if self._phone is None:
+                self._phone = await self._get_own_phone()
+            response = await self._send(
+                lambda: self._client.send(
+                    "TrackingDocument",
+                    "getStatusDocuments",
+                    {
+                        # The phone unlocks the details of a parcel not in the account
+                        "Documents": [
+                            {"DocumentNumber": x, "Phone": self._phone} for x in numbers
+                        ]
+                    },
+                )
+            )
+            return [tracked_parcel(x) for x in response["data"]]
+        except (LookupError, TypeError) as error:
+            raise APIError(f"Unexpected answer: {error!r}") from error
+
+    async def _get_own_phone(self) -> str:
+        """Get the account's phone, from its sender contact."""
+        response = await self._send(
+            lambda: self._client.send(
+                "Counterparty",
+                "getCounterparties",
+                {"CounterpartyProperty": "Sender", "Page": "1"},
+            )
+        )
+        sender = response["data"][0]["Ref"]
+        response = await self._send(
+            lambda: self._client.send(
+                "Counterparty",
+                "getCounterpartyContactPersons",
+                {"Ref": sender, "Page": "1"},
+            )
+        )
+        return response["data"][0]["Phones"]
+
+    async def _cached_timeline(self, parcel: dict) -> list[dict[str, Any]]:
+        """Get a parcel's timeline, again only when its status or update date moved.
+
+        An empty timeline, which is also what a failure gives, is not kept.
+        """
+        number = parcel["Number"]
+        version = (parcel["TrackingStatusCode"], parcel.get("TrackingUpdateDate"))
+        cached = self._timelines.get(number)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+        timeline = await self._get_timeline(number)
+        if timeline:
+            self._timelines[number] = (version, timeline)
+        elif cached is not None:
+            # Keep the last one known rather than show none
+            return cached[1]
+        return timeline
+
+    async def _get_timeline(self, number: str) -> list[dict[str, Any]]:
+        """Get the stops of a parcel: the ones passed, the current one and the planned.
+
+        Like the sent parcels, a failure here is an empty list.
+        """
+        try:
+            # The client has no method for this call either
+            response = await self._send(
+                lambda: self._client.send(
+                    "InternetDocument",
+                    "getDocumentsEWMovement",
+                    {"Number": number, "NewFormat": "1"},
+                )
+            )
+            return timeline_of(response["data"][0]["movement"], self.english)
+        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
+            _LOGGER.debug("Timeline of %s is unavailable: %s", number, error)
+            return []
+
+    def details(self, parcel: dict) -> dict[str, Any]:
+        """Describe a parcel, with its timeline if it has one."""
+        return {
+            **parcel_details(parcel, self.english, self._latin_names),
+            "timeline": self.data.get("timelines", {}).get(parcel["Number"], []),
+            "warehouse_kind": parcel.get("WarehouseKind"),
+        }
+
+    def _active(
+        self, incoming: list[dict], sent: list[dict], tracked: list[dict]
+    ) -> list[tuple[str, dict]]:
+        """Retrieve the parcels that aren't received yet, each with its direction."""
+        # A tracked number can be a waybill the sender hasn't handed over yet
+        active = IN_TRANSIT_STATUS_CODES | WAITING_STATUS_CODES | {CREATED_STATUS_CODE}
+        to_us = self._numbers_to_us(incoming)
+        return (
+            [
+                ("incoming", x)
+                for x in self._live(incoming)
+                if x["Number"] in to_us
+                and x["TrackingStatusCode"] in active
+                and (
+                    not self.settlements
+                    or x["SettlmentAddressData"]["RecipientSettlementRef"]
+                    in self.settlements
+                )
+            ]
+            + [("incoming", x) for x in tracked if x["TrackingStatusCode"] in active]
+            + [
+                ("sent", x)
+                for x in self._live(sent)
+                if x["TrackingStatusCode"] in active
+            ]
+        )
+
+    async def _load_statuses(self) -> None:
+        """Recall the statuses from before the restart, once."""
+        if self._statuses_store is not None or self.config_entry is None:
+            return
+        self._statuses_store = statuses_store(self.hass, self.config_entry.entry_id)
+        stored = await self._statuses_store.async_load()
+        if stored is not None and self._statuses is None:
+            self._statuses = {
+                tuple(key.split(":", 1)): status for key, status in stored.items()
+            }
+
+    @callback
+    def _fire_status_events(
+        self, data: dict[str, Any], unavailable: Iterable[str] = ()
+    ) -> None:
+        """Fire an event for every parcel whose status changed since the last update.
+
+        Statuses are kept by the list a parcel comes from: "incoming" (with the
+        parcels followed by number, which join that list later) or "sent".
+        unavailable names the lists that failed this time ("sent", "tracked"):
+        their parcels keep their last statuses, so that they don't fire again
+        as new once the list is back.
+        """
+        incoming = data["data"][0]["result"]
+        tracked = data.get("tracked", [])
+        parcels = {
+            **{("incoming", x["Number"]): x for x in incoming + tracked},
+            **{("sent", x["Number"]): x for x in data["sent"]},
+        }
+        statuses = {key: x["TrackingStatusCode"] for key, x in parcels.items()}
+        previous, self._statuses = self._statuses, statuses
+        unavailable = set(unavailable)
+        followed = set(self._tracked or [])
+        for key, status in (previous or {}).items():
+            source, number = key
+            if key not in statuses and (
+                (source == "sent" and "sent" in unavailable)
+                or (number in followed and "tracked" in unavailable)
+            ):
+                statuses[key] = status
+        if self._statuses_store is not None and previous != statuses:
+            self._statuses_store.async_delay_save(
+                lambda: {f"{x}:{y}": status for (x, y), status in statuses.items()},
+                STORAGE_SAVE_DELAY,
+            )
+        if previous is None:
+            # Nothing to compare the first update with
+            return
+
+        # Returns and our own redirects come in the incoming list too, so the
+        # direction is where the parcel goes, as for the sensors
+        to_us = self._numbers_to_us(incoming) | {x["Number"] for x in tracked}
+        for key, status in statuses.items():
+            if previous.get(key) == status or key not in parcels:
+                continue
+            source, number = key
+            direction = (
+                "incoming" if source == "incoming" and number in to_us else "sent"
+            )
+            self.hass.bus.async_fire(
+                EVENT_PARCEL_STATUS,
+                {
+                    "entry_id": self.config_entry.entry_id
+                    if self.config_entry
+                    else None,
+                    "direction": direction,
+                    "previous_status_code": previous.get(key),
+                    **parcel_details(parcels[key], self.english, self._latin_names),
+                },
+            )
 
     @property
     def parcels(self) -> list[dict]:
@@ -125,19 +538,53 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self.data["data"][0]["result"]
 
     @property
+    def sent_parcels(self) -> list[dict]:
+        """Retrieve the parcels sent from the account's phone number."""
+        return self.data.get("sent", [])
+
+    @property
+    def tracked_parcels(self) -> list[dict]:
+        """Retrieve the parcels followed by number that the lists don't have yet."""
+        return self.data.get("tracked", [])
+
+    @property
     def incoming_in_transit(self) -> list[dict]:
-        """Retrieve parcels on their way to the tracked settlements."""
+        """Retrieve parcels on their way to the tracked settlements.
+
+        Parcels followed by number join them whatever their settlement: someone
+        asked for each of them by hand.
+        """
         to_us = self._numbers_to_us(self.parcels)
         return [
             x
             for x in self._live(self.parcels)
             if x["Number"] in to_us
-            and x["TrackingStatusCode"] in IN_TRANSIT_STATUS_CODES
+            and x["TrackingStatusCode"]
+            in IN_TRANSIT_STATUS_CODES | {CREATED_STATUS_CODE}
             and (
                 not self.settlements
                 or x["SettlmentAddressData"]["RecipientSettlementRef"]
                 in self.settlements
             )
+        ] + [
+            x
+            for x in self.tracked_parcels
+            if x["TrackingStatusCode"]
+            in IN_TRANSIT_STATUS_CODES | {CREATED_STATUS_CODE}
+        ]
+
+    @property
+    def sent_not_received(self) -> list[dict]:
+        """Retrieve sent parcels the recipient doesn't have yet.
+
+        That includes the ones waiting at the recipient's warehouse: for the
+        sender a parcel isn't done until it's picked up.
+        """
+        return [
+            x
+            for x in self._live(self.sent_parcels)
+            if x["TrackingStatusCode"]
+            in IN_TRANSIT_STATUS_CODES | WAITING_STATUS_CODES | {CREATED_STATUS_CODE}
         ]
 
     @staticmethod
@@ -238,6 +685,8 @@ def _datetime(value: Any) -> datetime | None:
     for date_format in (
         "%Y-%m-%d %H:%M:%S",
         "%d.%m.%Y %H:%M:%S",
+        # Public tracking writes its dates this way
+        "%d-%m-%Y %H:%M:%S",
         "%Y-%m-%d",
         "%d.%m.%Y",
     ):
@@ -263,28 +712,171 @@ def _amount(value: Any) -> float | None:
         return None
 
 
-def parcel_details(parcel: dict) -> dict[str, Any]:
-    """Describe a parcel for sensor attributes."""
+def statuses_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, str]]:
+    """Retrieve the storage of the last seen statuses of an entry's parcels."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.statuses")
+
+
+def timeline_of(
+    movement: dict[str, Any], english: bool = False
+) -> list[dict[str, Any]]:
+    """Flatten the movement of a parcel into its stops, in order.
+
+    The API marks the times as UTC, but they are Ukrainian time like every other
+    date it returns, so the mark is dropped. It names no depot or sorting centre
+    (the fields for that come empty), but the event tells which end of the trip
+    a stop is at.
+    """
+    return [
+        {
+            "state": state,
+            "event": stop.get("Event"),
+            "description": event_text(stop.get("Event"), stop.get("EventDescription"))
+            if english
+            else stop.get("EventDescription"),
+            "time": _moment(
+                str(
+                    stop.get("ArrivalTime")
+                    or stop.get("DepartureTime")
+                    or stop.get("Date")
+                    or ""
+                )
+                .removesuffix("Z")
+                .replace("T", " ")[:19]
+            ),
+            "side": _side(stop.get("Event") or ""),
+            "place": stop.get("WarehouseDescription")
+            or stop.get("SettlementDescription")
+            or None,
+        }
+        for state in ("passed", "now", "future")
+        for stop in movement.get(state) or []
+    ]
+
+
+def _side(event: str) -> str | None:
+    """Tell which end of the trip an event happens at, if its name says."""
+    if "Sender" in event or event in ("CreateID", "Departure"):
+        return "sender"
+    if "Destination" in event or "Recipient" in event:
+        return "recipient"
+    return None
+
+
+def tracked_parcel(row: dict) -> dict[str, Any]:
+    """Put a parcel from public tracking into the shape of the incoming list."""
+    return {
+        "Number": row["Number"],
+        "TypeOfDocument": "Incoming",
+        "TrackingStatusCode": str(row.get("StatusCode")),
+        "TrackingStatusName": row.get("Status"),
+        "TrackingUpdateDate": row.get("TrackingUpdateDate"),
+        "LinkedEWs": [],
+        "CargoDescription": row.get("CargoDescriptionString"),
+        "CounterpartySenderDescription": row.get("CounterpartySenderDescription"),
+        "CounterpartyRecipientDescription": row.get("CounterpartyRecipientDescription"),
+        "CitySenderDescription": row.get("CitySender"),
+        "CityRecipientDescription": row.get("CityRecipient"),
+        "SettlmentAddressData": {
+            "SenderSettlementRef": row.get("RefSettlementSender"),
+            "RecipientSettlementRef": row.get("RefSettlementRecipient"),
+            "RecipientSettlementDescription": row.get("CityRecipient"),
+            "RecipientWarehouseNumber": str(row.get("WarehouseRecipientNumber") or ""),
+        },
+        "DateTime": row.get("DateCreated"),
+        "ScheduledDeliveryDate": row.get("ScheduledDeliveryDate"),
+        "Cost": row.get("AnnouncedPrice"),
+        "DocumentCost": row.get("DocumentCost"),
+        "PayerType": row.get("PayerType"),
+        "AfterpaymentOnGoodsCost": row.get("AfterpaymentOnGoodsCost"),
+        # Before hand-over no stop says whether it's a branch or a parcel locker
+        "WarehouseKind": {"Postomat": "parcel locker", "Branch": "branch"}.get(
+            row.get("CategoryOfWarehouse")
+        ),
+    }
+
+
+def tracked_store(hass: HomeAssistant, entry_id: str) -> Store[list[str]]:
+    """Retrieve the storage of the parcel numbers followed by hand."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.tracked")
+
+
+def created_parcel(waybill: dict) -> dict[str, Any]:
+    """Put a waybill from the account's list into the shape of a sent parcel."""
+    return {
+        "Number": waybill["IntDocNumber"],
+        "TrackingStatusCode": str(waybill["StateId"]),
+        "TrackingStatusName": waybill.get("StateName"),
+        "TrackingUpdateDate": waybill.get("DateTime"),
+        "LinkedEWs": [],
+        "CargoDescription": waybill.get("Description"),
+        "CounterpartySenderDescription": waybill.get("SenderDescription"),
+        "CounterpartyRecipientDescription": waybill.get("RecipientDescription"),
+        "CitySenderDescription": waybill.get("CitySenderDescription"),
+        "CityRecipientDescription": waybill.get("CityRecipientDescription"),
+        "SettlmentAddressData": waybill.get("SettlmentAddressData") or {},
+        "DateTime": waybill.get("DateTime"),
+        "ScheduledDeliveryDate": waybill.get("ScheduledDeliveryDate")
+        or waybill.get("EstimatedDeliveryDate"),
+        "Cost": waybill.get("Cost"),
+        "DocumentCost": waybill.get("CostOnSite"),
+        "PayerType": waybill.get("PayerType"),
+        "AfterpaymentOnGoodsCost": waybill.get("AfterpaymentOnGoodsCost"),
+    }
+
+
+def parcel_details(
+    parcel: dict, english: bool = False, latin_names: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Describe a parcel for sensor attributes and events.
+
+    latin_names maps settlement refs to Nova Poshta's own Latin spelling, which
+    is better than a transliteration when it is known.
+    """
     address = parcel.get("SettlmentAddressData") or {}
+    status = parcel.get("TrackingStatusName")
+    sender = parcel.get("CounterpartySenderDescription")
+    recipient = parcel.get("CounterpartyRecipientDescription")
+    origin = parcel.get("CitySenderDescription")
+    destination = parcel.get("CityRecipientDescription") or address.get(
+        "RecipientSettlementDescription"
+    )
+    if english:
+        status = status_text(parcel["TrackingStatusCode"], status)
+        sender = COUNTERPARTIES.get(sender, sender)
+        recipient = COUNTERPARTIES.get(recipient, recipient)
+        latin_names = latin_names or {}
+        origin = latin_names.get(address.get("SenderSettlementRef")) or (
+            place_name(origin) if origin else origin
+        )
+        destination = latin_names.get(address.get("RecipientSettlementRef")) or (
+            place_name(destination) if destination else destination
+        )
     return {
         "number": parcel["Number"],
         "status_code": parcel["TrackingStatusCode"],
-        "status": parcel.get("TrackingStatusName"),
+        "status": status,
         "status_updated": _moment(parcel.get("TrackingUpdateDate")),
         "description": parcel.get("CargoDescription"),
-        "sender": parcel.get("CounterpartySenderDescription"),
-        "recipient": parcel.get("CounterpartyRecipientDescription"),
-        "from": parcel.get("CitySenderDescription"),
-        "to": parcel.get("CityRecipientDescription")
-        or address.get("RecipientSettlementDescription"),
+        "sender": sender,
+        "recipient": recipient,
+        "from": origin,
+        "to": destination,
         "warehouse": address.get("RecipientWarehouseNumber"),
         "created": _moment(parcel.get("DateTime")),
         "expected": _moment(parcel.get("ScheduledDeliveryDate")),
+        "received": _moment(parcel.get("ReceivingDateTime"))
+        if parcel["TrackingStatusCode"] in RECEIVED_STATUS_CODES
+        else None,
         "paid_storage_from": _moment(parcel.get("FirstDayStorage")),
         "returns_on": _moment(parcel.get("CargoAutoReturnDate")),
         "declared_value": _amount(parcel.get("Cost")),
         "delivery_cost": _amount(parcel.get("DocumentCost")),
         "delivery_payer": parcel.get("PayerType"),
+        # Only while Nova Poshta still waits for it; paid in the app, it goes
+        "delivery_to_pay": _amount(parcel.get("DocumentCost"))
+        if parcel.get("ExpressWaybillPaymentStatus") == "NeedPayment"
+        else None,
         "cash_on_delivery": _amount(parcel.get("AfterpaymentOnGoodsCost"))
         or _amount(parcel.get("RedeliverySum")),
     }

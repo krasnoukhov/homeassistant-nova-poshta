@@ -28,7 +28,6 @@ from .const import (
 from .coordinator import (
     NovaPoshtaCoordinator,
     next_expected,
-    parcel_details,
     place_name,
 )
 from .entity import NovaPoshtaEntity
@@ -68,6 +67,13 @@ SUMMARIES: tuple[
         "mdi:truck-delivery",
         "CounterpartySenderDescription",
         lambda coordinator: coordinator.incoming_in_transit,
+    ),
+    (
+        "sent_parcels_not_received",
+        "Sent parcels not received",
+        "mdi:package-up",
+        "CounterpartyRecipientDescription",
+        lambda coordinator: coordinator.sent_not_received,
     ),
 )
 
@@ -179,7 +185,7 @@ class NovaPoshtaSensor(NovaPoshtaEntity, SensorEntity):
                     self._parcels,
                 )
             ),
-            "details": [parcel_details(x) for x in self._parcels],
+            "details": [self.coordinator.details(x) for x in self._parcels],
         }
 
     @property
@@ -235,7 +241,7 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
                 for x in self._parcels
             ],
             "next_expected": next_expected(self._parcels),
-            "details": [parcel_details(x) for x in self._parcels],
+            "details": [self.coordinator.details(x) for x in self._parcels],
         }
 
     @property

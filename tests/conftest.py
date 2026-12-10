@@ -25,12 +25,30 @@ def mock_api():
             parcel("2", ODESA, "5"),
             parcel("3", ODESA, "5"),
         ],
+        sent=[],
+        created=[],
+        timelines={},
+        latin_names={},
     )
     with (
         patch(f"{COORDINATOR}.async_validate_input", return_value=None),
         patch(
             f"{COORDINATOR}._get_data", side_effect=lambda: response(api.parcels)
         ) as api.get_data,
+        patch(
+            f"{COORDINATOR}._get_sent_data", side_effect=lambda: list(api.sent)
+        ) as api.get_sent_data,
+        patch(
+            f"{COORDINATOR}._get_created_data", side_effect=lambda: list(api.created)
+        ),
+        patch(
+            f"{COORDINATOR}._get_latin_name",
+            side_effect=lambda ref: api.latin_names.get(ref),
+        ),
+        patch(
+            f"{COORDINATOR}._get_timeline",
+            side_effect=lambda number: api.timelines.get(number, []),
+        ),
         patch(
             f"{COORDINATOR}.async_search_settlements",
             return_value=[

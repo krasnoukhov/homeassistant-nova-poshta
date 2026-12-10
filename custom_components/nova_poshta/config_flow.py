@@ -20,6 +20,7 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     API_KEY,
+    CONF_ENGLISH,
     CONF_SEARCH,
     CONF_SETTLEMENTS,
     DOMAIN,
@@ -61,10 +62,11 @@ class SettlementsFlow(FlowHandler):
     _coordinator: NovaPoshtaCoordinator
     # {ref: name}
     _settlements: dict[str, str]
+    _english: bool
     # {ref: {ref, name, label}} from the last search
     _found: dict[str, dict[str, str]]
 
-    def _async_finish(self, settlements: dict[str, str]) -> FlowResult:
+    def _async_finish(self, options: dict[str, Any]) -> FlowResult:
         raise NotImplementedError
 
     async def async_step_settlements(
@@ -78,9 +80,12 @@ class SettlementsFlow(FlowHandler):
             self._settlements = {
                 ref: known[ref] for ref in user_input.get(CONF_SETTLEMENTS, [])
             }
+            self._english = user_input.get(CONF_ENGLISH, self._english)
             query = user_input.get(CONF_SEARCH, "").strip()
             if not query:
-                return self._async_finish(self._settlements)
+                return self._async_finish(
+                    {CONF_SETTLEMENTS: self._settlements, CONF_ENGLISH: self._english}
+                )
 
             try:
                 found = await self._coordinator.async_search_settlements(query)
@@ -105,6 +110,7 @@ class SettlementsFlow(FlowHandler):
                     CONF_SETTLEMENTS, default=list(self._settlements)
                 ): _settlements_selector(options),
                 vol.Optional(CONF_SEARCH): cv.string,
+                vol.Optional(CONF_ENGLISH, default=self._english): bool,
             }
         )
         return self.async_show_form(
@@ -169,10 +175,12 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
 
             # Parcels so far suggest which settlements to track
-            await coordinator.async_refresh()
+            await coordinator.async_list_parcels()
             self._coordinator = coordinator
             self._data = user_input
             self._settlements = {}
+            # The API speaks Ukrainian only, of little use in any other language
+            self._english = self.hass.config.language != "uk"
             return await self.async_step_settlements()
         except ConnectionError:
             errors["base"] = "cannot_connect"
@@ -192,11 +200,9 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
             description_placeholders=description_placeholders,
         )
 
-    def _async_finish(self, settlements: dict[str, str]) -> FlowResult:
+    def _async_finish(self, options: dict[str, Any]) -> FlowResult:
         return self.async_create_entry(
-            title="Nova Poshta",
-            data=self._data,
-            options={CONF_SETTLEMENTS: settlements},
+            title="Nova Poshta", data=self._data, options=options
         )
 
 
@@ -207,13 +213,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow, SettlementsFlow):
         """Start from the settlements tracked now."""
         entry = self.config_entry
         self._settlements = dict(entry.options.get(CONF_SETTLEMENTS, {}))
+        self._english = entry.options.get(CONF_ENGLISH, False)
         self._coordinator = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
         if self._coordinator is None:
             # The entry isn't loaded, so fetch parcels just for the list
             self._coordinator = NovaPoshtaCoordinator(entry.data, self.hass)
-            await self._coordinator.async_refresh()
+            await self._coordinator.async_list_parcels()
 
         return await self.async_step_settlements()
 
-    def _async_finish(self, settlements: dict[str, str]) -> FlowResult:
-        return self.async_create_entry(data={CONF_SETTLEMENTS: settlements})
+    def _async_finish(self, options: dict[str, Any]) -> FlowResult:
+        return self.async_create_entry(data=options)
