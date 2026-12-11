@@ -523,10 +523,12 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_update_listeners()
 
     async def async_shutdown(self) -> None:
-        """Write what is pending now, on unload.
+        """Write the parcels snapshot and the statuses now, on unload.
 
-        A delayed write would otherwise land after the entry is removed and
-        bring its files back: removing them cancels only that Store's own write.
+        Each is written whenever there is one, pending or not. Writing cancels
+        the Store's delayed write, which would otherwise land after the entry is
+        removed and bring its files back: removing them cancels only that
+        Store's own write.
         """
         await super().async_shutdown()
         if self._parcels_store is not None and self._saved_at is not None:
