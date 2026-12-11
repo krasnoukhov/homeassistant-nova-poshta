@@ -16,5 +16,5 @@ updates:
     schedule:
       interval: "weekly"
     allow:
-      - dependency-name: "pytest-homeassistant-custom-component"
+      - dependency-name: "pytest-homeassistant"
       - dependency-name: "ruff"

@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 from novaposhta.client import APIRequestError
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant.common import async_capture_events
 
 from homeassistant.core import HomeAssistant
 
