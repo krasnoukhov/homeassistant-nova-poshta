@@ -7,7 +7,7 @@ import pytest
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
-from custom_components.nova_poshta.const import DOMAIN, PACKAGING
+from custom_components.nova_poshta.const import CONF_NON_ADMINS_SEND, DOMAIN, PACKAGING
 from custom_components.nova_poshta.coordinator import APIError, tracked_parcel
 
 from . import KYIV, add_entry, parcel
@@ -80,8 +80,11 @@ class FakeApi:
         return [p for m, n, p in self.calls if (m, n) == (model, method)]
 
 
-async def _setup(hass: HomeAssistant, api: FakeApi) -> None:
-    add_entry(hass)
+NON_ADMINS_SEND = "binary_sensor.dmytro_non_admins_can_send"
+
+
+async def _setup(hass: HomeAssistant, api: FakeApi, **options: bool) -> None:
+    add_entry(hass, **options)
     await hass.config_entries.async_setup(
         next(iter(hass.config_entries.async_entries(DOMAIN))).entry_id
     )
@@ -184,6 +187,68 @@ async def test_only_admins_may_send(
                 SEND,
                 blocking=True,
                 return_response=True,
+                context=Context(user_id=hass_read_only_user.id),
+            )
+
+    assert api.calls == []
+
+
+async def test_entry_can_let_non_admins_send(
+    hass: HomeAssistant, mock_api, hass_read_only_user
+) -> None:
+    """With the option on, a non-admin user may send and cancel."""
+    api = FakeApi(recipient_contacts=[])
+    context = Context(user_id=hass_read_only_user.id)
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api, non_admins_send=True)
+        assert hass.states.get(NON_ADMINS_SEND).state == "on"
+        response = await hass.services.async_call(
+            DOMAIN,
+            "send_parcel",
+            SEND,
+            blocking=True,
+            return_response=True,
+            context=context,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            "cancel_waybill",
+            {"number": response["number"]},
+            blocking=True,
+            context=context,
+        )
+
+    assert api.sent("InternetDocument", "delete") == [{"DocumentRefs": "waybill"}]
+
+
+async def test_option_change_updates_the_sensor(hass: HomeAssistant, mock_api) -> None:
+    """Ticking the option shows at once on its sensor, for a dashboard to follow."""
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        assert hass.states.get(NON_ADMINS_SEND).state == "off"
+        entry = next(iter(hass.config_entries.async_entries(DOMAIN)))
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_NON_ADMINS_SEND: True}
+        )
+        await hass.async_block_till_done()
+
+    assert hass.states.get(NON_ADMINS_SEND).state == "on"
+
+
+async def test_only_admins_may_cancel(
+    hass: HomeAssistant, mock_api, hass_read_only_user
+) -> None:
+    """Without the option, cancelling is refused to a non-admin user too."""
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                DOMAIN,
+                "cancel_waybill",
+                {"number": "20450000000003"},
+                blocking=True,
                 context=Context(user_id=hass_read_only_user.id),
             )
 

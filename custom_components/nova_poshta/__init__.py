@@ -18,13 +18,15 @@ from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
     ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
 )
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_ENGLISH,
+    CONF_NON_ADMINS_SEND,
     CONF_SETTLEMENTS,
     DOMAIN,
     PACKAGING,
@@ -39,7 +41,7 @@ from .coordinator import (
     tracked_store,
 )
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 ATTR_CONFIG_ENTRY = "config_entry_id"
@@ -80,7 +82,8 @@ CANCEL_WAYBILL_SCHEMA = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the actions that create and delete waybills.
 
-    Admin only: a waybill costs money once the parcel is handed over.
+    Admin only unless the entry allows others: a waybill costs money once the
+    parcel is handed over.
     """
 
     def coordinator_for(call: ServiceCall) -> NovaPoshtaCoordinator:
@@ -100,23 +103,37 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
         return next(iter(coordinators.values()))
 
+    async def sender_for(call: ServiceCall) -> NovaPoshtaCoordinator:
+        """The entry's coordinator, once the caller may send through it."""
+        coordinator = coordinator_for(call)
+        entry = coordinator.config_entry
+        if call.context.user_id and not (
+            entry and entry.options.get(CONF_NON_ADMINS_SEND, False)
+        ):
+            # The check async_register_admin_service makes, but per entry
+            user = await hass.auth.async_get_user(call.context.user_id)
+            if user is None:
+                raise UnknownUser(context=call.context)
+            if not user.is_admin:
+                raise Unauthorized(context=call.context)
+        return coordinator
+
     async def send_parcel(call: ServiceCall) -> ServiceResponse:
         fields = {k: v for k, v in call.data.items() if k != ATTR_CONFIG_ENTRY}
-        return await async_send_parcel(coordinator_for(call), **fields)
+        return await async_send_parcel(await sender_for(call), **fields)
 
     async def cancel_waybill(call: ServiceCall) -> None:
-        await async_cancel_waybill(coordinator_for(call), call.data["number"])
+        await async_cancel_waybill(await sender_for(call), call.data["number"])
 
-    async_register_admin_service(
-        hass,
+    hass.services.async_register(
         DOMAIN,
         "send_parcel",
         send_parcel,
         SEND_PARCEL_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
-    async_register_admin_service(
-        hass, DOMAIN, "cancel_waybill", cancel_waybill, CANCEL_WAYBILL_SCHEMA
+    hass.services.async_register(
+        DOMAIN, "cancel_waybill", cancel_waybill, CANCEL_WAYBILL_SCHEMA
     )
 
     async def track_parcel(call: ServiceCall) -> ServiceResponse:

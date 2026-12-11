@@ -8,6 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from custom_components.nova_poshta.const import (
     API_KEY,
     CONF_ENGLISH,
+    CONF_NON_ADMINS_SEND,
     CONF_SEARCH,
     CONF_SETTLEMENTS,
     DOMAIN,
@@ -70,6 +71,7 @@ async def test_setup_tracks_picked_settlements(hass: HomeAssistant, mock_api) ->
     assert result["options"] == {
         CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]},
         CONF_ENGLISH: True,
+        CONF_NON_ADMINS_SEND: False,
     }
     assert hass.states.get(NEW_KYIV_5).state == "1"
     assert hass.states.get(NEW_ODESA_5) is None
@@ -81,7 +83,11 @@ async def test_setup_tracks_all_by_default(hass: HomeAssistant, mock_api) -> Non
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
 
-    assert result["options"] == {CONF_SETTLEMENTS: {}, CONF_ENGLISH: True}
+    assert result["options"] == {
+        CONF_SETTLEMENTS: {},
+        CONF_ENGLISH: True,
+        CONF_NON_ADMINS_SEND: False,
+    }
     assert hass.states.get(NEW_KYIV_5).state == "1"
     assert hass.states.get(NEW_ODESA_5).state == "2"
 
@@ -121,6 +127,7 @@ async def test_setup_adds_searched_settlement(hass: HomeAssistant, mock_api) -> 
             IVANO_FRANKIVSK[0]: IVANO_FRANKIVSK[1],
         },
         CONF_ENGLISH: True,
+        CONF_NON_ADMINS_SEND: False,
     }
 
 
@@ -155,7 +162,11 @@ async def test_options_untrack_settlement(hass: HomeAssistant, mock_api) -> None
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # An entry from before the English option keeps Nova Poshta's Ukrainian
-    assert entry.options == {CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]}, CONF_ENGLISH: False}
+    assert entry.options == {
+        CONF_SETTLEMENTS: {KYIV[0]: KYIV[1]},
+        CONF_ENGLISH: False,
+        CONF_NON_ADMINS_SEND: False,
+    }
     assert hass.states.get(KYIV_5).state == "1"
     assert hass.states.get(ODESA_5) is None
     assert er.async_get(hass).async_get(ODESA_5) is None
@@ -186,4 +197,8 @@ async def test_setup_in_ukrainian_leaves_english_off(
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
 
-    assert result["options"] == {CONF_SETTLEMENTS: {}, CONF_ENGLISH: False}
+    assert result["options"] == {
+        CONF_SETTLEMENTS: {},
+        CONF_ENGLISH: False,
+        CONF_NON_ADMINS_SEND: False,
+    }

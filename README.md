@@ -76,7 +76,8 @@ mode: queued
 ### Send a parcel
 
 Two actions create and delete waybills from your account, between branches or
-parcel lockers given by number. Only administrators can run them.
+parcel lockers given by number. Only administrators can run them, unless
+**Let non-admins send parcels** is ticked in the integration's options.
 
 - **Send a parcel** (`nova_poshta.send_parcel`) takes the two cities (in
   Ukrainian) and branch or parcel locker numbers, the recipient's name (surname

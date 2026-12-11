@@ -13,11 +13,13 @@
         "data": {
           "settlements": "Settlements",
           "search": "Add a settlement",
-          "english": "Show in English"
+          "english": "Show in English",
+          "non_admins_send": "Let non-admins send parcels"
         },
         "data_description": {
           "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
-          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes."
+          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes.",
+          "non_admins_send": "Users who aren't administrators can send parcels and cancel waybills from this account too."
         }
       },
       "search": {
@@ -45,11 +47,13 @@
         "data": {
           "settlements": "Settlements",
           "search": "Add a settlement",
-          "english": "Show in English"
+          "english": "Show in English",
+          "non_admins_send": "Let non-admins send parcels"
         },
         "data_description": {
           "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
-          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes."
+          "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes.",
+          "non_admins_send": "Users who aren't administrators can send parcels and cancel waybills from this account too."
         }
       },
       "search": {

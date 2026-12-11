@@ -16,6 +16,8 @@ CONF_SETTLEMENTS = "settlements"
 CONF_SEARCH = "search"
 # Put what the API says into English; off for entries made before it existed
 CONF_ENGLISH = "english"
+# Let users who aren't administrators send parcels and cancel waybills
+CONF_NON_ADMINS_SEND = "non_admins_send"
 
 EVENT_PARCEL_STATUS = f"{DOMAIN}_parcel_status"
 
