@@ -373,6 +373,7 @@ async def test_removed_entry_forgets_parcels(
     await hass.async_block_till_done()
 
     assert f"{DOMAIN}.{entry.entry_id}.parcels" not in hass_storage
+    assert f"{DOMAIN}.{entry.entry_id}.statuses" not in hass_storage
 
 
 async def test_parcels_go_unavailable_after_a_day(
