@@ -18,6 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     API_KEY,
@@ -30,7 +31,9 @@ from .const import (
     HTTP_TIMEOUT,
     IN_TRANSIT_STATUS_CODES,
     NOT_FOUND_STATUS_CODE,
+    PARCELS_SAVE_INTERVAL,
     RECEIVED_STATUS_CODES,
+    STALE_AFTER,
     STORAGE_SAVE_DELAY,
     STORAGE_VERSION,
     UPDATE_INTERVAL,
@@ -66,6 +69,14 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # {number: ((status, update date), timeline)}, so a timeline is fetched
         # again only when its parcel changed
         self._timelines: dict[str, tuple[tuple[Any, Any], list[dict[str, Any]]]] = {}
+        # When Nova Poshta last answered
+        self.last_success: datetime | None = None
+        # What is on disk for a restart during an outage, and since when
+        self._saved_data: dict[str, Any] | None = None
+        self._saved_at: datetime | None = None
+        self._parcels_store: Store[dict[str, Any]] | None = (
+            parcels_store(hass, config_entry.entry_id) if config_entry else None
+        )
         # {(direction, number): status code} as of the last update, None before it.
         # Kept in storage too, so that a change during a restart isn't missed.
         self._statuses: dict[tuple[str, str], str] | None = None
@@ -237,6 +248,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         if self.english:
             await self._learn_latin_names(x for _, x in active)
+        self.last_success = dt_util.utcnow()
+        self._save_parcels(data)
         return data
 
     async def _get_latin_name(self, ref: str) -> str | None:
@@ -460,6 +473,67 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if x["TrackingStatusCode"] in active
             ]
         )
+
+    @callback
+    def _save_parcels(self, data: dict[str, Any]) -> None:
+        """Keep the last answer on disk, for a restart while Nova Poshta is down.
+
+        One snapshot, replaced when the parcels change. Otherwise it is only
+        rewritten once in a while, so after a restart during an outage the time
+        of the last answer can be up to that much too old.
+        """
+        if self._parcels_store is None:
+            return
+        answered = self.last_success
+        if (
+            data == self._saved_data
+            and self._saved_at
+            and answered - self._saved_at < timedelta(seconds=PARCELS_SAVE_INTERVAL)
+        ):
+            return
+        self._saved_data, self._saved_at = data, answered
+        self._parcels_store.async_delay_save(
+            lambda: {"answered": answered.isoformat(), "data": data},
+            STORAGE_SAVE_DELAY,
+        )
+
+    async def async_restore(self) -> bool:
+        """Take the last answer from disk; tell whether there was one."""
+        if self._parcels_store is None:
+            return False
+        stored = await self._parcels_store.async_load()
+        if not stored:
+            return False
+        self.data = stored["data"]
+        self.last_success = dt_util.parse_datetime(stored["answered"])
+        return True
+
+    @property
+    def stale(self) -> bool:
+        """Tell whether the last answer is too old to show."""
+        return self.last_success is None or dt_util.utcnow() - self.last_success >= (
+            timedelta(seconds=STALE_AFTER)
+        )
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        # HA doesn't update the entities again while an outage goes on, so they
+        # wouldn't notice the parcels going stale
+        if not self.last_update_success and self.stale:
+            self.async_update_listeners()
+
+    async def async_shutdown(self) -> None:
+        """Write the snapshot now if it is pending, on unload.
+
+        A delayed write would otherwise land after the entry is removed and
+        bring the file back: removing it cancels only that Store's own write.
+        """
+        await super().async_shutdown()
+        if self._parcels_store is not None and self._saved_at is not None:
+            answered, data = self._saved_at, self._saved_data
+            await self._parcels_store.async_save(
+                {"answered": answered.isoformat(), "data": data}
+            )
 
     async def _load_statuses(self) -> None:
         """Recall the statuses from before the restart, once."""
@@ -710,6 +784,11 @@ def _amount(value: Any) -> float | None:
         return float(value) or None
     except (TypeError, ValueError):
         return None
+
+
+def parcels_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Retrieve the storage of the last answer about an entry's parcels."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.parcels")
 
 
 def statuses_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, str]]:

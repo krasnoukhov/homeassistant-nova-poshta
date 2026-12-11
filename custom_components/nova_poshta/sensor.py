@@ -6,16 +6,19 @@ The sensor component creates multipe sensors regarding Nova Poshta status.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 import logging
 import re
 from typing import Any, cast
 
 from homeassistant.components.sensor import (
+    SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
@@ -84,6 +87,7 @@ def _remove_untracked(
     """Remove sensors of warehouses outside the tracked settlements."""
     tracked = {_unique_id(entry, dict(w)) for w in coordinator.warehouses}
     tracked |= {f"{entry.entry_id}-{summary[0]}" for summary in SUMMARIES}
+    tracked.add(f"{entry.entry_id}-last_update")
     # Older sensors have no parcels to tell their settlement by; the unique id
     # only has the name, so keep those whose name is a tracked settlement's.
     prefixes = [
@@ -132,7 +136,13 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(_check_warehouses))
 
     async_add_entities(
-        [NovaPoshtaSummarySensor(coordinator, entry, *summary) for summary in SUMMARIES]
+        [
+            *(
+                NovaPoshtaSummarySensor(coordinator, entry, *summary)
+                for summary in SUMMARIES
+            ),
+            NovaPoshtaLastUpdateSensor(coordinator, entry),
+        ]
     )
 
 
@@ -247,3 +257,36 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
     @property
     def _parcels(self) -> list[dict]:
         return self._parcels_of(self.coordinator)
+
+
+class NovaPoshtaLastUpdateSensor(NovaPoshtaEntity, SensorEntity):
+    """Representation of when Nova Poshta last answered.
+
+    The other sensors keep their last known parcels through an outage; this one
+    tells how old they are.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Last update"
+
+    def __init__(self, coordinator: NovaPoshtaCoordinator, entry: ConfigEntry) -> None:
+        """Initialize a Nova Poshta entity."""
+        super().__init__(coordinator)
+
+        self._attr_unique_id = f"{entry.entry_id}-last_update"
+        self._attr_device_info = DeviceInfo(
+            name=entry.title,
+            identifiers={(DOMAIN, entry.entry_id)},
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Stay past the cap: this is how a long outage shows."""
+        return self.coordinator.last_success is not None
+
+    @property
+    def native_value(self) -> StateType | datetime:
+        """Return the state of the sensor."""
+        return self.coordinator.last_success
