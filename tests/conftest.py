@@ -10,12 +10,6 @@ from . import IVANO_FRANKIVSK, KYIV, ODESA, parcel, response
 COORDINATOR = "custom_components.nova_poshta.coordinator.NovaPoshtaCoordinator"
 
 
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Load the integration from custom_components."""
-    yield
-
-
 @pytest.fixture
 def mock_api():
     """Stub the Nova Poshta API: Kyiv@5 has one parcel, Odesa@5 two."""
