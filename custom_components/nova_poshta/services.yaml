@@ -60,12 +60,12 @@ send_parcel:
       selector:
         text:
     payer:
-      default: Sender
+      default: sender
       selector:
         select:
           options:
-            - Sender
-            - Recipient
+            - sender
+            - recipient
           translation_key: payer
     packaging:
       default: none

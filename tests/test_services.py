@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import voluptuous as vol
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
@@ -32,6 +33,7 @@ class FakeApi:
 
     def __init__(self, recipient_contacts: list[dict]) -> None:
         self.calls: list[tuple[str, str, dict]] = []
+        self.cities: dict[str, list[dict]] = {}
         self.answers = {
             ("Counterparty", "getCounterparties"): lambda p: [
                 {"Ref": p["CounterpartyProperty"].lower()}
@@ -42,11 +44,21 @@ class FakeApi:
                 else recipient_contacts
             ),
             ("ContactPerson", "save"): lambda p: [{"Ref": "new-contact"}],
-            ("Address", "getCities"): lambda p: [
-                {"Ref": f"city-{p['FindByString']}", "Description": p["FindByString"]}
-            ],
+            ("Address", "getCities"): lambda p: self.cities.get(
+                p["FindByString"],
+                [
+                    {
+                        "Ref": f"city-{p['FindByString']}",
+                        "Description": p["FindByString"],
+                        "AreaDescription": "Область",
+                    }
+                ],
+            ),
             ("Address", "getWarehouses"): lambda p: [
-                {"Ref": f"branch-{p['WarehouseId']}"}
+                {
+                    "Ref": f"branch-{p['WarehouseId']}",
+                    "Description": f"Відділення №{p['WarehouseId']}",
+                }
             ],
             ("InternetDocument", "save"): lambda p: [
                 {
@@ -81,6 +93,12 @@ class FakeApi:
 
 
 NON_ADMINS_SEND = "binary_sensor.dmytro_non_admins_can_send"
+SAVED_TARAS = {
+    "Ref": "known",
+    "Phones": "380500000002",
+    "LastName": "Shevchenko",
+    "FirstName": "Taras",
+}
 
 
 async def _setup(hass: HomeAssistant, api: FakeApi, **options: bool) -> None:
@@ -106,7 +124,10 @@ async def test_send_saves_a_new_contact_then_the_waybill(
         "number": "20450000000003",
         "cost": 70,
         "expected": "06.12.2026",
+        "recipient": "Shevchenko Taras",
         "new_contact": True,
+        "from": "Харків, Область, Відділення №17",
+        "to": "Київ, Область, Відділення №222",
     }
     assert api.sent("ContactPerson", "save") == [
         {
@@ -144,8 +165,8 @@ async def test_send_saves_a_new_contact_then_the_waybill(
 
 
 async def test_send_reuses_a_saved_contact(hass: HomeAssistant, mock_api) -> None:
-    """A recipient already saved with that phone is not saved again."""
-    api = FakeApi(recipient_contacts=[{"Ref": "known", "Phones": "380500000002"}])
+    """A recipient already saved with that phone and name is not saved again."""
+    api = FakeApi(recipient_contacts=[SAVED_TARAS])
     with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
         await _setup(hass, api)
         response = await hass.services.async_call(
@@ -370,3 +391,145 @@ async def test_tracking_failure_says_why(hass: HomeAssistant, mock_api) -> None:
             )
 
     assert error.value.translation_key == "cannot_track"
+
+
+async def test_send_saves_a_contact_when_the_name_differs(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """Another name on a saved phone gets its own contact, not the saved name."""
+    api = FakeApi(recipient_contacts=[SAVED_TARAS])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        response = await hass.services.async_call(
+            DOMAIN,
+            "send_parcel",
+            {**SEND, "recipient_name": "Shevchenko  Oksana"},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response["new_contact"] is True
+    assert response["recipient"] == "Shevchenko Oksana"
+    assert api.sent("ContactPerson", "save")[0]["FirstName"] == "Oksana"
+
+
+async def test_phone_is_normalised_and_checked(hass: HomeAssistant, mock_api) -> None:
+    """0XXXXXXXXX becomes 380XXXXXXXXX; a partial number is refused unsent."""
+    api = FakeApi(recipient_contacts=[SAVED_TARAS])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        response = await hass.services.async_call(
+            DOMAIN,
+            "send_parcel",
+            {**SEND, "recipient_phone": "050 000 00 02"},
+            blocking=True,
+            return_response=True,
+        )
+        assert response["new_contact"] is False
+        api.calls.clear()
+        with pytest.raises(vol.Invalid):
+            await hass.services.async_call(
+                DOMAIN,
+                "send_parcel",
+                {**SEND, "recipient_phone": "0500000"},
+                blocking=True,
+                return_response=True,
+            )
+
+    assert api.calls == []
+
+
+async def test_payer_maps_to_the_api_value(hass: HomeAssistant, mock_api) -> None:
+    """The lowercase option keys become the API's Sender and Recipient."""
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        for payer in ("recipient", "sender"):
+            await hass.services.async_call(
+                DOMAIN,
+                "send_parcel",
+                {**SEND, "payer": payer},
+                blocking=True,
+                return_response=True,
+            )
+
+    assert [x["PayerType"] for x in api.sent("InternetDocument", "save")] == [
+        "Recipient",
+        "Sender",
+    ]
+
+
+async def test_dates_are_kyiv_dates(hass: HomeAssistant, mock_api, freezer) -> None:
+    """Just after Kyiv midnight it's already the next day there, wherever HA is."""
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to("2026-12-11 22:30:00+00:00")
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        await hass.services.async_call(
+            DOMAIN, "send_parcel", SEND, blocking=True, return_response=True
+        )
+        await hass.services.async_call(
+            DOMAIN, "cancel_waybill", {"number": "20450000000003"}, blocking=True
+        )
+
+    assert api.sent("InternetDocument", "save")[0]["DateTime"] == "12.12.2026"
+    assert api.sent("InternetDocument", "getDocumentList")[-1]["DateTimeTo"] == (
+        "13.12.2026"
+    )
+
+
+async def test_cities_sharing_a_name_need_the_region(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """Two places with one name: the error lists their regions, a region picks one."""
+    api = FakeApi(recipient_contacts=[])
+    api.cities["Іванівка"] = [
+        {
+            "Ref": "ivanivka-kh",
+            "Description": "Іванівка",
+            "AreaDescription": "Харківська",
+        },
+        {"Ref": "ivanivka-od", "Description": "Іванівка", "AreaDescription": "Одеська"},
+    ]
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        with pytest.raises(
+            HomeAssistantError, match="Іванівка, Харківська; Іванівка, Одеська"
+        ):
+            await hass.services.async_call(
+                DOMAIN,
+                "send_parcel",
+                {**SEND, "to_city": "Іванівка"},
+                blocking=True,
+                return_response=True,
+            )
+        response = await hass.services.async_call(
+            DOMAIN,
+            "send_parcel",
+            {**SEND, "to_city": "Іванівка, одеська"},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert api.sent("InternetDocument", "save")[0]["CityRecipient"] == "ivanivka-od"
+    assert response["to"] == "Іванівка, Одеська, Відділення №222"
+
+
+async def test_non_admins_cancel_only_what_was_sent_here(
+    hass: HomeAssistant, mock_api, hass_read_only_user
+) -> None:
+    """A waybill made in the app stays out of a non-admin's reach."""
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api, non_admins_send=True)
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                DOMAIN,
+                "cancel_waybill",
+                {"number": "20450000000003"},
+                blocking=True,
+                context=Context(user_id=hass_read_only_user.id),
+            )
+
+    assert api.sent("InternetDocument", "delete") == []

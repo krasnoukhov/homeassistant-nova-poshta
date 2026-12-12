@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     API_KEY,
+    CONTACT_PAGES,
     CREATED_DAYS,
     CREATED_STATUS_CODE,
     DELETED_STATUS_CODE,
@@ -34,6 +35,7 @@ from .const import (
     PACKAGING,
     PARCELS_SAVE_INTERVAL,
     RECEIVED_STATUS_CODES,
+    SENT_KEPT,
     STALE_AFTER,
     STORAGE_SAVE_DELAY,
     STORAGE_VERSION,
@@ -903,6 +905,31 @@ def tracked_store(hass: HomeAssistant, entry_id: str) -> Store[list[str]]:
     return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.tracked")
 
 
+def sent_store(hass: HomeAssistant, entry_id: str) -> Store[list[str]]:
+    """Retrieve the storage of the waybill numbers send_parcel created."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.sent")
+
+
+async def async_sent_numbers(coordinator: NovaPoshtaCoordinator) -> list[str]:
+    """The waybill numbers send_parcel created, newest last."""
+    if coordinator.config_entry is None:
+        return []
+    stored = await sent_store(
+        coordinator.hass, coordinator.config_entry.entry_id
+    ).async_load()
+    return list(stored or [])
+
+
+async def _remember_sent(coordinator: NovaPoshtaCoordinator, number: str) -> None:
+    if coordinator.config_entry is None:
+        return
+    numbers = await async_sent_numbers(coordinator)
+    # Cancel only finds waybills of the last CREATED_DAYS days; this is plenty
+    await sent_store(coordinator.hass, coordinator.config_entry.entry_id).async_save(
+        [*numbers, number][-SENT_KEPT:]
+    )
+
+
 def created_parcel(waybill: dict) -> dict[str, Any]:
     """Put a waybill from the account's list into the shape of a sent parcel."""
     return {
@@ -1028,12 +1055,13 @@ async def async_send_parcel(
     weight: float,
     declared_value: int,
     description: str,
-    payer: str = "Sender",
+    payer: str = "sender",
     packaging: str = "none",
 ) -> dict[str, Any]:
     """Create a waybill between two branches or parcel lockers, given by number.
 
-    Reuses a saved recipient contact with the same phone, or saves one. Nothing
+    recipient_phone is 380XXXXXXXXX (the action's schema makes it so). Reuses a
+    saved recipient contact with the same phone and name, or saves one. Nothing
     is charged until the parcel is handed over; async_cancel_waybill deletes it
     before that. The calls and their order were tested by hand on 2026-12-04.
     """
@@ -1059,16 +1087,14 @@ async def async_send_parcel(
             {"CounterpartyProperty": "Recipient", "Page": "1"},
         )
     )[0]["Ref"]
-    phone = "".join(x for x in recipient_phone if x.isdigit())
-    contacts = await call(
-        "Counterparty", "getCounterpartyContactPersons", {"Ref": recipient, "Page": "1"}
-    )
-    known = [x for x in contacts if phone and phone in str(x.get("Phones") or "")]
+    phone = recipient_phone
+    last_name, _, first_name = " ".join(recipient_name.split()).partition(" ")
+    first_name = first_name or last_name
+    known = await _find_contact(call, recipient, phone, last_name, first_name)
     if known:
-        contact = known[0]["Ref"]
+        contact = known["Ref"]
     else:
         # The recipient must be a saved contact: a name and phone inline are refused
-        last_name, _, first_name = recipient_name.strip().partition(" ")
         contact = (
             await call(
                 "ContactPerson",
@@ -1076,60 +1102,70 @@ async def async_send_parcel(
                 {
                     "CounterpartyRef": recipient,
                     "LastName": last_name,
-                    "FirstName": first_name or last_name,
+                    "FirstName": first_name,
                     "Phone": phone,
                 },
             )
         )[0]["Ref"]
-    from_city_ref = await _city_ref(call, from_city)
-    to_city_ref = await _city_ref(call, to_city)
+    origin = await _city(call, from_city)
+    destination = await _city(call, to_city)
+    origin_branch = await _branch(call, origin["Ref"], from_branch)
+    destination_branch = await _branch(call, destination["Ref"], to_branch)
     seats = await _packed_seat(call, packaging, weight) if packaging != "none" else {}
     created = (
         await call(
             "InternetDocument",
             "save",
             {
-                "PayerType": payer,
+                "PayerType": payer.capitalize(),
                 "PaymentMethod": "Cash",
-                "DateTime": dt_util.now().strftime("%d.%m.%Y"),
+                "DateTime": dt_util.now(TIME_ZONE).strftime("%d.%m.%Y"),
                 "CargoType": "Parcel",
                 "Weight": str(weight),
                 "SeatsAmount": "1",
                 "ServiceType": "WarehouseWarehouse",
                 "Description": description,
                 "Cost": str(declared_value),
-                "CitySender": from_city_ref,
+                "CitySender": origin["Ref"],
                 "Sender": sender,
-                "SenderAddress": await _branch_ref(call, from_city_ref, from_branch),
+                "SenderAddress": origin_branch["Ref"],
                 "ContactSender": sender_contact["Ref"],
                 "SendersPhone": sender_contact.get("Phones") or "",
-                "CityRecipient": to_city_ref,
+                "CityRecipient": destination["Ref"],
                 "Recipient": recipient,
-                "RecipientAddress": await _branch_ref(call, to_city_ref, to_branch),
+                "RecipientAddress": destination_branch["Ref"],
                 "ContactRecipient": contact,
                 "RecipientsPhone": phone,
                 **seats,
             },
         )
     )[0]
+    number = created.get("IntDocNumber")
+    if number:
+        await _remember_sent(coordinator, number)
     await coordinator.async_request_refresh()
+    # What Nova Poshta resolved the names and numbers to, to check before handing over
     return {
-        "number": created.get("IntDocNumber"),
+        "number": number,
         "cost": created.get("CostOnSite"),
         "expected": created.get("EstimatedDeliveryDate"),
+        "recipient": f"{last_name} {first_name}",
         "new_contact": not known,
+        "from": f"{_place(origin)}, {origin_branch.get('Description', from_branch)}",
+        "to": f"{_place(destination)}, {destination_branch.get('Description', to_branch)}",
     }
 
 
 async def async_cancel_waybill(coordinator: NovaPoshtaCoordinator, number: str) -> None:
     """Delete a waybill this account created, while it isn't handed over."""
-    today = dt_util.now().date()
+    today = dt_util.now(TIME_ZONE).date()
     waybills = await coordinator.async_call(
         "InternetDocument",
         "getDocumentList",
         {
             "DateTimeFrom": (today - timedelta(days=CREATED_DAYS)).strftime("%d.%m.%Y"),
-            "DateTimeTo": today.strftime("%d.%m.%Y"),
+            # A day ahead, like the sent-parcels fetch, so none just made is missed
+            "DateTimeTo": (today + timedelta(days=1)).strftime("%d.%m.%Y"),
             "Page": "1",
             "Limit": "500",
         },
@@ -1145,20 +1181,61 @@ async def async_cancel_waybill(coordinator: NovaPoshtaCoordinator, number: str) 
     await coordinator.async_request_refresh()
 
 
-async def _city_ref(call: Callable, name: str) -> str:
-    cities = await call(
-        "Address", "getCities", {"FindByString": name.strip(), "Limit": "20"}
+async def _find_contact(
+    call: Callable, recipient: str, phone: str, last_name: str, first_name: str
+) -> dict[str, Any] | None:
+    """The saved recipient contact with exactly this phone and name, if any."""
+    wanted = (last_name.casefold(), first_name.casefold())
+    previous = None
+    for page in range(1, CONTACT_PAGES + 1):
+        contacts = await call(
+            "Counterparty",
+            "getCounterpartyContactPersons",
+            {"Ref": recipient, "Page": str(page)},
+        )
+        if not contacts or contacts == previous:
+            return None
+        for contact in contacts:
+            phones = "".join(x for x in str(contact.get("Phones") or "") if x.isdigit())
+            name = (
+                str(contact.get("LastName") or "").strip().casefold(),
+                str(contact.get("FirstName") or "").strip().casefold(),
+            )
+            if phones == phone and name == wanted:
+                return contact
+        previous = contacts
+    return None
+
+
+def _place(city: dict[str, Any]) -> str:
+    area = city.get("AreaDescription")
+    return (
+        f"{city.get('Description', '')}, {area}"
+        if area
+        else city.get("Description", "")
     )
+
+
+async def _city(call: Callable, name: str) -> dict[str, Any]:
+    """The city for a name, or "name, region" when several share the name."""
+    city, _, region = name.partition(",")
+    city, region = city.strip(), region.strip().casefold()
+    cities = await call("Address", "getCities", {"FindByString": city, "Limit": "20"})
     exact = [
         x
         for x in cities
-        if x.get("Description", "").casefold() == name.strip().casefold()
+        if x.get("Description", "").casefold() == city.casefold()
+        and str(x.get("AreaDescription") or "").casefold().startswith(region)
     ]
-    if len(exact) == 1 or len(cities) == 1:
-        return (exact or cities)[0]["Ref"]
-    options = ", ".join(x.get("Description", "") for x in cities[:5]) or "none"
+    if len(exact) == 1:
+        return exact[0]
+    if not exact and not region and len(cities) == 1:
+        # Not an exact match: the response names it, to check before handing over
+        return cities[0]
+    options = "; ".join(_place(x) for x in (exact or cities)[:5]) or "none"
     raise HomeAssistantError(
-        f"No single city called {name}; Nova Poshta has: {options}"
+        f"No single city called {name}; Nova Poshta has: {options}. "
+        "Add the region after a comma to pick one."
     )
 
 
@@ -1191,14 +1268,14 @@ async def _packed_seat(call: Callable, packaging: str, weight: float) -> dict[st
     }
 
 
-async def _branch_ref(call: Callable, city_ref: str, number: str) -> str:
+async def _branch(call: Callable, city_ref: str, number: str) -> dict[str, Any]:
     # The address refs in the parcel lists are another kind; save refuses them
     branches = await call(
         "Address", "getWarehouses", {"CityRef": city_ref, "WarehouseId": str(number)}
     )
     if not branches:
         raise HomeAssistantError(f"No branch or parcel locker {number} in that city")
-    return branches[0]["Ref"]
+    return branches[0]
 
 
 class InvalidAuth(HomeAssistantError):

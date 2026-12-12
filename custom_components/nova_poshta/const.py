@@ -61,3 +61,7 @@ PACKAGING = {
     "locker_box_large": "Коробка для поштомату (велика)",
 }
 CREATED_DAYS = 30
+# Pages of saved recipient contacts searched before saving a new one
+CONTACT_PAGES = 20
+# Waybill numbers send_parcel remembers, so non-admins may cancel only those
+SENT_KEPT = 200

@@ -19,7 +19,7 @@
         "data_description": {
           "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
           "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes.",
-          "non_admins_send": "Users who aren't administrators can send parcels and cancel waybills from this account too."
+          "non_admins_send": "Users who aren't administrators can send parcels from this account too, and cancel the waybills sent from Home Assistant. Only administrators can cancel the ones made in the Nova Poshta app."
         }
       },
       "search": {
@@ -53,7 +53,7 @@
         "data_description": {
           "search": "Type its name in Ukrainian, e.g. Київ, and submit to search.",
           "english": "Nova Poshta's statuses, timeline events and settlements in English rather than its own Ukrainian. Changes the values of existing attributes.",
-          "non_admins_send": "Users who aren't administrators can send parcels and cancel waybills from this account too."
+          "non_admins_send": "Users who aren't administrators can send parcels from this account too, and cancel the waybills sent from Home Assistant. Only administrators can cancel the ones made in the Nova Poshta app."
         }
       },
       "search": {
@@ -88,7 +88,7 @@
         },
         "to_city": {
           "name": "To city",
-          "description": "The recipient's city, in Ukrainian."
+          "description": "The recipient's city, in Ukrainian. Where several share the name, add the region after a comma: Іванівка, Харківська."
         },
         "to_branch": {
           "name": "To branch or parcel locker",
@@ -100,7 +100,7 @@
         },
         "recipient_phone": {
           "name": "Recipient's phone",
-          "description": "380XXXXXXXXX. Saved as a contact in your account if it isn't one already."
+          "description": "380XXXXXXXXX or 0XXXXXXXXX. Saved as a contact in your account unless one with this phone and name is there already."
         },
         "weight": {
           "name": "Weight",
@@ -170,8 +170,8 @@
   "selector": {
     "payer": {
       "options": {
-        "Sender": "Sender (you)",
-        "Recipient": "Recipient"
+        "sender": "Sender (you)",
+        "recipient": "Recipient"
       }
     },
     "packaging": {

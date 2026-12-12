@@ -77,15 +77,21 @@ mode: queued
 
 Two actions create and delete waybills from your account, between branches or
 parcel lockers given by number. Only administrators can run them, unless
-**Let non-admins send parcels** is ticked in the integration's options.
+**Let non-admins send parcels** is ticked in the integration's options. Even
+then, non-admins can cancel only the waybills sent from Home Assistant, not
+the ones made in the Nova Poshta app.
 
 - **Send a parcel** (`nova_poshta.send_parcel`) takes the two cities (in
   Ukrainian) and branch or parcel locker numbers, the recipient's name (surname
-  first) and phone, the weight, the declared value, the contents and who pays.
+  first) and phone (`380XXXXXXXXX` or `0XXXXXXXXX`), the weight, the declared
+  value, the contents and who pays. Where several places share a name, add the
+  region after a comma: `Іванівка, Харківська`.
   Optionally Nova Poshta packs it for you, at a branch, in one of their envelopes
   or boxes.
-  It answers with the waybill `number`, the delivery `cost`, the `expected` date
-  and whether the recipient was saved as a `new_contact`.
+  It answers with the waybill `number`, the delivery `cost`, the `expected` date,
+  the `recipient` name used and whether it was saved as a `new_contact`, and
+  where it goes `from` and `to` as Nova Poshta resolved them: check those
+  before you hand the parcel over.
 - **Cancel a waybill** (`nova_poshta.cancel_waybill`) deletes one by number.
 
 Nothing is charged until you hand the parcel over, and until then you can cancel
