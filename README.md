@@ -73,6 +73,61 @@ action:
 mode: queued
 ```
 
+### Send a parcel
+
+Two actions create and delete waybills from your account, between branches or
+parcel lockers given by number. Only administrators can run them, unless
+**Let non-admins send parcels** is ticked in the integration's options. Even
+then, non-admins can cancel only the waybills sent from Home Assistant, not
+the ones made in the Nova Poshta app.
+
+- **Send a parcel** (`nova_poshta.send_parcel`) takes the two cities (in
+  Ukrainian) and branch or parcel locker numbers, the recipient's name (surname
+  first) and phone (`380XXXXXXXXX` or `0XXXXXXXXX`), the weight, the declared
+  value, the contents and who pays. Where several places share a name, add the
+  region after a comma: `Іванівка, Харківська`.
+  Optionally Nova Poshta packs it for you, at a branch, in one of their envelopes
+  or boxes.
+  It answers with the waybill `number`, the delivery `cost`, the `expected` date,
+  the `recipient` name used and whether it was saved as a `new_contact`, and
+  where it goes `from` and `to` as Nova Poshta resolved them: check those
+  before you hand the parcel over.
+- **Cancel a waybill** (`nova_poshta.cancel_waybill`) deletes one by number.
+
+Nothing is charged until you hand the parcel over, and until then you can cancel
+the waybill. The new waybill shows up in **Sent parcels not received** at once.
+
+A script with fields gives you a form on a dashboard:
+
+```yml
+alias: Send a parcel
+fields:
+  to_city: {name: To city, required: true, selector: {text: {}}}
+  to_branch: {name: To branch or parcel locker, required: true, selector: {text: {}}}
+  recipient_name: {name: Recipient, required: true, selector: {text: {}}}
+  recipient_phone: {name: Phone, required: true, selector: {text: {type: tel}}}
+  description: {name: Contents, required: true, selector: {text: {}}}
+sequence:
+  - action: nova_poshta.send_parcel
+    data:
+      from_city: Київ
+      from_branch: "1"
+      to_city: "{{ to_city }}"
+      to_branch: "{{ to_branch }}"
+      recipient_name: "{{ recipient_name }}"
+      recipient_phone: "{{ recipient_phone }}"
+      weight: 1
+      declared_value: 200
+      description: "{{ description }}"
+    response_variable: waybill
+  - action: persistent_notification.create
+    data:
+      title: Waybill {{ waybill.number }}
+      message: "{{ waybill.cost }} UAH, expected {{ waybill.expected }}"
+```
+
+Courier pickup, address delivery and cash on delivery aren't supported.
+
 ### Track a parcel by number
 
 Nova Poshta's lists only show you an incoming parcel once the sender has handed it over.

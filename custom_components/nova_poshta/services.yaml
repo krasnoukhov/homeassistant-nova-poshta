@@ -1,3 +1,101 @@
+send_parcel:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: nova_poshta
+    from_city:
+      required: true
+      example: Харків
+      selector:
+        text:
+    from_branch:
+      required: true
+      example: "17"
+      selector:
+        text:
+    to_city:
+      required: true
+      example: Київ
+      selector:
+        text:
+    to_branch:
+      required: true
+      example: "222"
+      selector:
+        text:
+    recipient_name:
+      required: true
+      example: Шевченко Тарас
+      selector:
+        text:
+    recipient_phone:
+      required: true
+      example: "380XXXXXXXXX"
+      selector:
+        text:
+          type: tel
+    weight:
+      required: true
+      default: 0.5
+      selector:
+        number:
+          min: 0.1
+          max: 30
+          step: 0.1
+          unit_of_measurement: kg
+          mode: box
+    declared_value:
+      required: true
+      default: 200
+      selector:
+        number:
+          min: 1
+          max: 100000
+          unit_of_measurement: UAH
+          mode: box
+    description:
+      required: true
+      example: Books
+      selector:
+        text:
+    payer:
+      default: sender
+      selector:
+        select:
+          options:
+            - sender
+            - recipient
+          translation_key: payer
+    packaging:
+      default: none
+      selector:
+        select:
+          options:
+            - none
+            - envelope_small
+            - envelope_medium
+            - box_0_5_flat
+            - box_0_5
+            - box_1
+            - box_2
+            - box_5
+            - box_10
+            - locker_box_small
+            - locker_box_medium
+            - locker_box_large
+          translation_key: packaging
+cancel_waybill:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: nova_poshta
+    number:
+      required: true
+      example: "20450000000000"
+      selector:
+        text:
 track_parcel:
   fields:
     config_entry_id:

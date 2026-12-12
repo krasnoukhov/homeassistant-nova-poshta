@@ -21,6 +21,7 @@ from homeassistant.helpers.selector import (
 from .const import (
     API_KEY,
     CONF_ENGLISH,
+    CONF_NON_ADMINS_SEND,
     CONF_SEARCH,
     CONF_SETTLEMENTS,
     DOMAIN,
@@ -63,6 +64,7 @@ class SettlementsFlow(FlowHandler):
     # {ref: name}
     _settlements: dict[str, str]
     _english: bool
+    _non_admins_send: bool
     # {ref: {ref, name, label}} from the last search
     _found: dict[str, dict[str, str]]
 
@@ -81,10 +83,17 @@ class SettlementsFlow(FlowHandler):
                 ref: known[ref] for ref in user_input.get(CONF_SETTLEMENTS, [])
             }
             self._english = user_input.get(CONF_ENGLISH, self._english)
+            self._non_admins_send = user_input.get(
+                CONF_NON_ADMINS_SEND, self._non_admins_send
+            )
             query = user_input.get(CONF_SEARCH, "").strip()
             if not query:
                 return self._async_finish(
-                    {CONF_SETTLEMENTS: self._settlements, CONF_ENGLISH: self._english}
+                    {
+                        CONF_SETTLEMENTS: self._settlements,
+                        CONF_ENGLISH: self._english,
+                        CONF_NON_ADMINS_SEND: self._non_admins_send,
+                    }
                 )
 
             try:
@@ -111,6 +120,7 @@ class SettlementsFlow(FlowHandler):
                 ): _settlements_selector(options),
                 vol.Optional(CONF_SEARCH): cv.string,
                 vol.Optional(CONF_ENGLISH, default=self._english): bool,
+                vol.Optional(CONF_NON_ADMINS_SEND, default=self._non_admins_send): bool,
             }
         )
         return self.async_show_form(
@@ -181,6 +191,7 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
             self._settlements = {}
             # The API speaks Ukrainian only, of little use in any other language
             self._english = self.hass.config.language != "uk"
+            self._non_admins_send = False
             return await self.async_step_settlements()
         except ConnectionError:
             errors["base"] = "cannot_connect"
@@ -214,6 +225,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow, SettlementsFlow):
         entry = self.config_entry
         self._settlements = dict(entry.options.get(CONF_SETTLEMENTS, {}))
         self._english = entry.options.get(CONF_ENGLISH, False)
+        self._non_admins_send = entry.options.get(CONF_NON_ADMINS_SEND, False)
         self._coordinator = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
         if self._coordinator is None:
             # The entry isn't loaded, so fetch parcels just for the list
