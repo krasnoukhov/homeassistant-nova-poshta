@@ -498,3 +498,30 @@ async def test_old_redirects_need_no_latin_names(hass: HomeAssistant, mock_api) 
     looked_up = {x.args[0] for x in mock_api.get_latin_name.call_args_list}
     assert IVANO_FRANKIVSK[0] not in looked_up
     assert KYIV[0] in looked_up
+
+
+async def test_summary_sensors_keep_their_identity(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """The account-wide sensors keep the unique ids, icons and state class they had."""
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    for entity_id, unique_id, icon in (
+        (
+            "sensor.dmytro_incoming_parcels_in_transit",
+            f"{entry.entry_id}-incoming_parcels_in_transit",
+            "mdi:truck-delivery",
+        ),
+        (
+            "sensor.dmytro_sent_parcels_not_received",
+            f"{entry.entry_id}-sent_parcels_not_received",
+            "mdi:package-up",
+        ),
+    ):
+        assert registry.async_get(entity_id).unique_id == unique_id
+        state = hass.states.get(entity_id)
+        assert state.attributes["icon"] == icon
+        assert state.attributes["state_class"] == "total"
