@@ -39,7 +39,7 @@ def mock_api():
         patch(
             f"{COORDINATOR}._get_latin_name",
             side_effect=lambda ref: api.latin_names.get(ref),
-        ),
+        ) as api.get_latin_name,
         patch(
             f"{COORDINATOR}._get_redirects",
             side_effect=lambda numbers: {

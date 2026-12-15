@@ -45,6 +45,8 @@ CREATED_STATUS_CODE = "1"
 # A redirect was ordered; until Nova Poshta makes the waybill for the new leg, the
 # parcel still shows its old destination
 ADDRESS_CHANGED_STATUS_CODE = "104"
+# Redirect orders are looked up this many days back; the list is newest first
+REDIRECT_DAYS = 30
 DELETED_STATUS_CODE = "2"
 NOT_FOUND_STATUS_CODE = "3"
 

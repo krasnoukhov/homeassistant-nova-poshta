@@ -21,7 +21,7 @@ from custom_components.nova_poshta.const import (
     STORAGE_SAVE_DELAY,
 )
 
-from . import KYIV, ODESA, add_entry, parcel
+from . import IVANO_FRANKIVSK, KYIV, ODESA, add_entry, parcel
 from .conftest import COORDINATOR
 
 
@@ -481,3 +481,20 @@ async def test_english_is_off_for_existing_entries(
         "details"
     ]
     assert (details[0]["status"], details[0]["to"]) == ("Статус", "Київ")
+
+
+async def test_old_redirects_need_no_latin_names(hass: HomeAssistant, mock_api) -> None:
+    """A redirect received long ago doesn't send its places to be looked up."""
+    mock_api.parcels += [
+        parcel("10", IVANO_FRANKIVSK, "5", status="9", linked=("11",)),
+        parcel(
+            "11", IVANO_FRANKIVSK, "5", status="9", owner_document_type="Redirecting"
+        ),
+    ]
+    entry = add_entry(hass, english=True)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    looked_up = {x.args[0] for x in mock_api.get_latin_name.call_args_list}
+    assert IVANO_FRANKIVSK[0] not in looked_up
+    assert KYIV[0] in looked_up

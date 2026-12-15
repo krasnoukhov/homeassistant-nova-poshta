@@ -29,10 +29,11 @@ The two sensors above also have `next_expected`, the earliest expected delivery.
 are Kyiv times with their offset, so templates can compare them with `now()`.
 
 A parcel whose address changed (status 104) because you ordered a redirect from this
-account also has a `redirect`: the `order` number, the new settlement (`to`), its `kind`
-(`branch`, `parcel locker` or `address`), the `warehouse` number and the `expected` date.
-Until Nova Poshta makes the waybill for the new leg, the parcel itself still shows its old
-destination. Redirects ordered elsewhere, for example by the sender, aren't listed.
+account in the last 30 days also has a `redirect`: the `order` number, the new settlement
+(`to`), its `kind` (`parcel locker`, `branch` for any other numbered warehouse, or
+`address`), the `warehouse` number and the `expected` date. Until Nova Poshta makes the
+waybill for the new leg, the parcel itself still shows its old destination. Redirects
+ordered elsewhere, for example by the sender, aren't listed.
 
 A redirect or a return gets a new waybill, at whatever point of the trip it was ordered.
 The new waybill's `previous_waybill` gives the `number` it continues, the `reason` as

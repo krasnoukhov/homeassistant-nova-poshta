@@ -37,6 +37,7 @@ from .const import (
     PACKAGING,
     PARCELS_SAVE_INTERVAL,
     RECEIVED_STATUS_CODES,
+    REDIRECT_DAYS,
     SENT_KEPT,
     STALE_AFTER,
     STORAGE_SAVE_DELAY,
@@ -88,6 +89,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._statuses_store: Store[dict[str, str]] | None = None
         # {settlement ref: its name in Latin letters}, looked up once
         self._latin_names: dict[str, str] = {}
+        # (data, {waybill number: the waybill it continues}), built once per update
+        self._previous_of: tuple[dict | None, dict[str, dict]] = (None, {})
         # Parcel numbers followed by hand until the account's lists have them,
         # kept in storage; None until loaded
         self._tracked: list[str] | None = None
@@ -275,13 +278,11 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ]
         data["redirects"] = await self._get_redirects(redirected) if redirected else {}
         if self.english:
-            # The first waybills of redirects too, for where those parcels began
-            earlier = [
-                x
-                for x in data["data"][0]["result"] + data["sent"]
-                if x.get("LinkedEWs")
-            ]
-            await self._learn_latin_names([x for _, x in active] + earlier)
+            # The first waybills of active redirects too, for where they began
+            firsts = [self._chain(data, x)[1] for _, x in active]
+            await self._learn_latin_names(
+                [x for _, x in active] + [x for x in firsts if x is not None]
+            )
         self.last_success = dt_util.utcnow()
         self._save_parcels(data)
         return data
@@ -442,16 +443,25 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Only redirects ordered from this account are listed. A failure here is
         no redirects.
         """
+        today = dt_util.now(TIME_ZONE).date()
         try:
+            # Bounded by date: the list holds the account's whole history
             response = await self._send(
                 lambda: self._client.send(
                     "AdditionalService",
                     "getRedirectionOrdersList",
-                    {"Page": "1", "Limit": "100"},
+                    {
+                        "Page": "1",
+                        "Limit": "100",
+                        "BeginDate": (today - timedelta(days=REDIRECT_DAYS)).strftime(
+                            "%d.%m.%Y"
+                        ),
+                        "EndDate": (today + timedelta(days=1)).strftime("%d.%m.%Y"),
+                    },
                 )
             )
             return {
-                x["DocumentNumber"]: redirect_of(x)
+                x["DocumentNumber"]: redirect_of(x, self.english)
                 for x in response["data"]
                 if x.get("DocumentNumber") in numbers
                 # Once the new leg's waybill exists, the parcels show the new destination
@@ -515,16 +525,9 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         when the redirect was ordered. A chain of redirects is followed back to
         the first waybill for the sender, origin and date.
         """
-        rows = self.data["data"][0]["result"] + self.data.get("sent", [])
-        previous_of = {ew["Number"]: x for x in rows for ew in x.get("LinkedEWs") or []}
-        previous = previous_of.get(parcel["Number"])
-        if previous is None:
+        previous, first = self._chain(self.data, parcel)
+        if previous is None or first is None:
             return None
-        first = previous
-        for _ in range(len(rows)):  # a bound, in case two waybills ever name each other
-            if first["Number"] not in previous_of:
-                break
-            first = previous_of[first["Number"]]
         start = parcel_details(first, self.english, self._latin_names)
         return {
             "number": previous["Number"],
@@ -534,6 +537,30 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "from": start["from"],
             "created": start["created"],
         }
+
+    def _chain(
+        self, data: dict[str, Any], parcel: dict
+    ) -> tuple[dict | None, dict | None]:
+        """Retrieve the waybill a parcel's waybill continues, and the trip's first one.
+
+        Both are None for a waybill that continues none.
+        """
+        if self._previous_of[0] is not data:
+            rows = data["data"][0]["result"] + data.get("sent", [])
+            self._previous_of = (
+                data,
+                {ew["Number"]: x for x in rows for ew in x.get("LinkedEWs") or []},
+            )
+        previous_of = self._previous_of[1]
+        previous = previous_of.get(parcel["Number"])
+        if previous is None:
+            return None, None
+        first = previous
+        for _ in range(len(previous_of)):  # in case two waybills ever name each other
+            if first["Number"] not in previous_of:
+                break
+            first = previous_of[first["Number"]]
+        return previous, first
 
     def _active(
         self, incoming: list[dict], sent: list[dict], tracked: list[dict]
@@ -1361,25 +1388,28 @@ async def _branch(call: Callable, city_ref: str, number: str) -> dict[str, Any]:
     return branches[0]
 
 
-def redirect_of(order: dict) -> dict[str, Any]:
-    """Describe a pending redirect order: where to, and when it is expected."""
+def redirect_of(order: dict, english: bool = False) -> dict[str, Any]:
+    """Describe a pending redirect order: where to, and when it is expected.
+
+    The order has no field for the kind of place, only the address as text: a
+    parcel locker is "Поштомат ... №N", any other warehouse (a branch, a cargo
+    branch, a pickup point) has a "№N", and a home address has none.
+    """
     address = order.get("RecipientAddress") or ""
     number = re.search(r"№\s*(\d+)", address)
-    if "Поштомат" in address:
+    if "поштомат" in address.casefold():
         kind = "parcel locker"
-    elif "Відділення" in address:
+    elif number:
         kind = "branch"
     else:
         kind = "address"
-    expected = order.get("EstimatedDeliveryDate") or ""
-    day, _, rest = expected.partition(".")
-    month, _, year = rest.partition(".")
+    city = order.get("CityRecipient")
     return {
         "order": order.get("OrderNumber"),
-        "to": order.get("CityRecipient"),
+        "to": place_name(city) if english and city else city,
         "kind": kind,
-        "warehouse": number.group(1) if number and kind != "address" else None,
-        "expected": f"{year}-{month}-{day}" if year else None,
+        "warehouse": number.group(1) if number else None,
+        "expected": _moment(order.get("EstimatedDeliveryDate")),
     }
 
 
