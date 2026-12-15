@@ -21,7 +21,7 @@ from custom_components.nova_poshta.const import (
     STORAGE_SAVE_DELAY,
 )
 
-from . import KYIV, ODESA, add_entry, parcel
+from . import IVANO_FRANKIVSK, KYIV, ODESA, add_entry, parcel
 from .conftest import COORDINATOR
 
 
@@ -160,6 +160,52 @@ async def test_timeline_in_details(hass: HomeAssistant, mock_api) -> None:
         "details"
     ]
     assert [x["timeline"] for x in details] == [stops, []]
+
+
+async def test_pending_redirect_in_details(hass: HomeAssistant, mock_api) -> None:
+    """Only a parcel whose address changed is looked up and gets its redirect."""
+    redirect = {"order": "104-1", "kind": "parcel locker", "warehouse": "12345"}
+    mock_api.parcels += [
+        parcel("4", KYIV, "5", status="104"),
+        parcel("5", KYIV, "5", status="6"),
+    ]
+    mock_api.redirects = {"4": redirect, "5": {"order": "never asked for"}}
+    entry = add_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert [x["redirect"] for x in details] == [redirect, None]
+
+
+async def test_previous_waybill_in_details(hass: HomeAssistant, mock_api) -> None:
+    """A twice redirected parcel names the waybill it continues and where it began."""
+    first = {
+        **parcel("6", KYIV, "5", status="104", linked=("7",)),
+        "CitySenderDescription": "Одеса",
+        "DateTime": "2026-12-02 10:56:11",
+    }
+    # Redirected again while still on its way, before reaching any branch
+    second = parcel("7", KYIV, "5", status="104", linked=("8",))
+    third = parcel("8", KYIV, "9", status="5", owner_document_type="Redirecting")
+    mock_api.parcels += [first, second, third]
+    entry = add_entry(hass, english=True)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    details = hass.states.get("sensor.dmytro_incoming_parcels_in_transit").attributes[
+        "details"
+    ]
+    assert {x["number"]: x["previous_waybill"] for x in details}["8"] == {
+        "number": "7",
+        "reason": "Redirecting",
+        "first_number": "6",
+        "sender": "Магазин",
+        "from": "Odesa",
+        "created": "2026-12-02T10:56:11+02:00",
+    }
 
 
 async def test_latin_names_are_looked_up_once(hass: HomeAssistant, mock_api) -> None:
@@ -435,3 +481,20 @@ async def test_english_is_off_for_existing_entries(
         "details"
     ]
     assert (details[0]["status"], details[0]["to"]) == ("Статус", "Київ")
+
+
+async def test_old_redirects_need_no_latin_names(hass: HomeAssistant, mock_api) -> None:
+    """A redirect received long ago doesn't send its places to be looked up."""
+    mock_api.parcels += [
+        parcel("10", IVANO_FRANKIVSK, "5", status="9", linked=("11",)),
+        parcel(
+            "11", IVANO_FRANKIVSK, "5", status="9", owner_document_type="Redirecting"
+        ),
+    ]
+    entry = add_entry(hass, english=True)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    looked_up = {x.args[0] for x in mock_api.get_latin_name.call_args_list}
+    assert IVANO_FRANKIVSK[0] not in looked_up
+    assert KYIV[0] in looked_up

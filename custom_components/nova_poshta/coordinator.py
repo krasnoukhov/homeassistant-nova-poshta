@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 import logging
+import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ADDRESS_CHANGED_STATUS_CODE,
     API_KEY,
     CONTACT_PAGES,
     CREATED_DAYS,
@@ -35,6 +37,7 @@ from .const import (
     PACKAGING,
     PARCELS_SAVE_INTERVAL,
     RECEIVED_STATUS_CODES,
+    REDIRECT_DAYS,
     SENT_KEPT,
     STALE_AFTER,
     STORAGE_SAVE_DELAY,
@@ -86,6 +89,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._statuses_store: Store[dict[str, str]] | None = None
         # {settlement ref: its name in Latin letters}, looked up once
         self._latin_names: dict[str, str] = {}
+        # (data, {waybill number: the waybill it continues}), built once per update
+        self._previous_of: tuple[dict | None, dict[str, dict]] = (None, {})
         # Parcel numbers followed by hand until the account's lists have them,
         # kept in storage; None until loaded
         self._tracked: list[str] | None = None
@@ -266,8 +271,18 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for number in data["timelines"]
             if number in self._timelines
         }
+        redirected = [
+            x["Number"]
+            for _, x in active
+            if x["TrackingStatusCode"] == ADDRESS_CHANGED_STATUS_CODE
+        ]
+        data["redirects"] = await self._get_redirects(redirected) if redirected else {}
         if self.english:
-            await self._learn_latin_names(x for _, x in active)
+            # The first waybills of active redirects too, for where they began
+            firsts = [self._chain(data, x)[1] for _, x in active]
+            await self._learn_latin_names(
+                [x for _, x in active] + [x for x in firsts if x is not None]
+            )
         self.last_success = dt_util.utcnow()
         self._save_parcels(data)
         return data
@@ -422,6 +437,40 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         return response["data"][0]["Phones"]
 
+    async def _get_redirects(self, numbers: list[str]) -> dict[str, dict[str, Any]]:
+        """Get the redirects ordered for these parcels that Nova Poshta hasn't made yet.
+
+        Only redirects ordered from this account are listed. A failure here is
+        no redirects.
+        """
+        today = dt_util.now(TIME_ZONE).date()
+        try:
+            # Bounded by date: the list holds the account's whole history
+            response = await self._send(
+                lambda: self._client.send(
+                    "AdditionalService",
+                    "getRedirectionOrdersList",
+                    {
+                        "Page": "1",
+                        "Limit": "100",
+                        "BeginDate": (today - timedelta(days=REDIRECT_DAYS)).strftime(
+                            "%d.%m.%Y"
+                        ),
+                        "EndDate": (today + timedelta(days=1)).strftime("%d.%m.%Y"),
+                    },
+                )
+            )
+            return {
+                x["DocumentNumber"]: redirect_of(x, self.english)
+                for x in response["data"]
+                if x.get("DocumentNumber") in numbers
+                # Once the new leg's waybill exists, the parcels show the new destination
+                and not x.get("ExpressWaybillNumber")
+            }
+        except (ConnectionError, InvalidAuth, LookupError, TypeError) as error:
+            _LOGGER.debug("Redirect orders are unavailable: %s", error)
+            return {}
+
     async def _cached_timeline(self, parcel: dict) -> list[dict[str, Any]]:
         """Get a parcel's timeline, again only when its status or update date moved.
 
@@ -464,8 +513,54 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {
             **parcel_details(parcel, self.english, self._latin_names),
             "timeline": self.data.get("timelines", {}).get(parcel["Number"], []),
+            "redirect": self.data.get("redirects", {}).get(parcel["Number"]),
             "warehouse_kind": parcel.get("WarehouseKind"),
+            "previous_waybill": self._previous_waybill(parcel),
         }
+
+    def _previous_waybill(self, parcel: dict) -> dict[str, Any] | None:
+        """Describe the waybill a redirect or a return continues, and where it began.
+
+        The old waybill names the new one in LinkedEWs, wherever the parcel was
+        when the redirect was ordered. A chain of redirects is followed back to
+        the first waybill for the sender, origin and date.
+        """
+        previous, first = self._chain(self.data, parcel)
+        if previous is None or first is None:
+            return None
+        start = parcel_details(first, self.english, self._latin_names)
+        return {
+            "number": previous["Number"],
+            "reason": parcel.get("OwnerDocumentType"),
+            "first_number": first["Number"],
+            "sender": start["sender"],
+            "from": start["from"],
+            "created": start["created"],
+        }
+
+    def _chain(
+        self, data: dict[str, Any], parcel: dict
+    ) -> tuple[dict | None, dict | None]:
+        """Retrieve the waybill a parcel's waybill continues, and the trip's first one.
+
+        Both are None for a waybill that continues none.
+        """
+        if self._previous_of[0] is not data:
+            rows = data["data"][0]["result"] + data.get("sent", [])
+            self._previous_of = (
+                data,
+                {ew["Number"]: x for x in rows for ew in x.get("LinkedEWs") or []},
+            )
+        previous_of = self._previous_of[1]
+        previous = previous_of.get(parcel["Number"])
+        if previous is None:
+            return None, None
+        first = previous
+        for _ in range(len(previous_of)):  # in case two waybills ever name each other
+            if first["Number"] not in previous_of:
+                break
+            first = previous_of[first["Number"]]
+        return previous, first
 
     def _active(
         self, incoming: list[dict], sent: list[dict], tracked: list[dict]
@@ -1291,6 +1386,31 @@ async def _branch(call: Callable, city_ref: str, number: str) -> dict[str, Any]:
     if not branches:
         raise HomeAssistantError(f"No branch or parcel locker {number} in that city")
     return branches[0]
+
+
+def redirect_of(order: dict, english: bool = False) -> dict[str, Any]:
+    """Describe a pending redirect order: where to, and when it is expected.
+
+    The order has no field for the kind of place, only the address as text: a
+    parcel locker is "Поштомат ... №N", any other warehouse (a branch, a cargo
+    branch, a pickup point) has a "№N", and a home address has none.
+    """
+    address = order.get("RecipientAddress") or ""
+    number = re.search(r"№\s*(\d+)", address)
+    if "поштомат" in address.casefold():
+        kind = "parcel locker"
+    elif number:
+        kind = "branch"
+    else:
+        kind = "address"
+    city = order.get("CityRecipient")
+    return {
+        "order": order.get("OrderNumber"),
+        "to": place_name(city) if english and city else city,
+        "kind": kind,
+        "warehouse": number.group(1) if number else None,
+        "expected": _moment(order.get("EstimatedDeliveryDate")),
+    }
 
 
 class InvalidAuth(HomeAssistantError):

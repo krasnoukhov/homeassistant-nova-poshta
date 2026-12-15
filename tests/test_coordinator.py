@@ -12,6 +12,7 @@ from custom_components.nova_poshta.coordinator import (
     NovaPoshtaCoordinator,
     next_expected,
     parcel_details,
+    redirect_of,
     timeline_of,
 )
 
@@ -526,6 +527,35 @@ async def test_created_waybills_failure_is_none(hass: HomeAssistant) -> None:
     assert await coordinator._get_created_data() is None
 
 
+async def test_redirect_order_describes_the_new_destination() -> None:
+    """A pending order names the new parcel locker, branch or address."""
+    order = {
+        "OrderNumber": "104-1",
+        "CityRecipient": "Харків",
+        "RecipientAddress": 'Харків, Поштомат "Нова Пошта" №12345: вул. Сумська, 1',
+        "EstimatedDeliveryDate": "05.12.2026",
+    }
+    assert redirect_of(order) == {
+        "order": "104-1",
+        "to": "Харків",
+        "kind": "parcel locker",
+        "warehouse": "12345",
+        "expected": "2026-12-05T00:00:00+02:00",
+    }
+    assert redirect_of(order, english=True)["to"] == "Kharkiv"
+    timed = redirect_of({**order, "EstimatedDeliveryDate": "05.12.2026 18:00:00"})
+    assert timed["expected"] == "2026-12-05T18:00:00+02:00"
+    branch = redirect_of(
+        {**order, "RecipientAddress": "Харків, Відділення №7: вул. Сумська, 1"}
+    )
+    assert (branch["kind"], branch["warehouse"]) == ("branch", "7")
+    home = redirect_of({**order, "RecipientAddress": "Харків, вул. Сумська, 1, кв. 2"})
+    assert (home["kind"], home["warehouse"]) == ("address", None)
+    for other in ("Вантажне відділення №1", "Пункт приймання-видачі №3"):
+        place = redirect_of({**order, "RecipientAddress": f"Харків, {other}: вул. 1"})
+        assert (place["kind"], place["warehouse"]) == ("branch", other[-1])
+
+
 async def test_failed_list_fires_no_events_when_back(hass: HomeAssistant) -> None:
     """Parcels of a list that failed once don't fire again as new when it's back."""
     coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
@@ -597,3 +627,30 @@ async def test_timeline_fetched_again_only_on_change(hass: HomeAssistant) -> Non
     coordinator._get_timeline.return_value = []
     assert await coordinator._cached_timeline(moving) == stops
     assert coordinator._get_timeline.await_count == 2
+
+
+async def test_redirects_lookup(hass: HomeAssistant, freezer) -> None:
+    """Pending orders of the parcels asked about, from the last 30 Kyiv days."""
+    freezer.move_to("2026-12-14T22:30:00+00:00")  # already the 15th in Kyiv
+    coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
+    coordinator._client = MagicMock()
+    order = {"OrderNumber": "104-1", "RecipientAddress": "Харків, вул. Сумська, 1"}
+    coordinator._client.send = AsyncMock(
+        return_value={
+            "data": [
+                {**order, "DocumentNumber": "4"},
+                {**order, "DocumentNumber": "5", "ExpressWaybillNumber": "6"},
+                {**order, "DocumentNumber": "7"},
+            ]
+        }
+    )
+
+    assert list(await coordinator._get_redirects(["4", "5"])) == ["4"]
+    properties = coordinator._client.send.call_args.args[2]
+    assert (properties["BeginDate"], properties["EndDate"]) == (
+        "15.11.2026",
+        "16.12.2026",
+    )
+
+    coordinator._client.send = AsyncMock(side_effect=APIRequestError("No access"))
+    assert await coordinator._get_redirects(["4"]) == {}
