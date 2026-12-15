@@ -1,5 +1,6 @@
 """Tests for the send_parcel and cancel_waybill actions."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,7 +10,13 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from custom_components.nova_poshta.const import CONF_NON_ADMINS_SEND, DOMAIN, PACKAGING
-from custom_components.nova_poshta.coordinator import APIError, tracked_parcel
+from custom_components.nova_poshta.coordinator import (
+    APIError,
+    _remember_sent,
+    async_sent_numbers,
+    sent_store,
+    tracked_parcel,
+)
 
 from . import KYIV, add_entry, parcel
 
@@ -53,7 +60,7 @@ class FakeApi:
                         "AreaDescription": "Область",
                     }
                 ],
-            ),
+            )[: int(p["Limit"])],
             ("Address", "getWarehouses"): lambda p: [
                 {
                     "Ref": f"branch-{p['WarehouseId']}",
@@ -533,3 +540,72 @@ async def test_non_admins_cancel_only_what_was_sent_here(
             )
 
     assert api.sent("InternetDocument", "delete") == []
+
+
+async def test_region_finds_a_place_past_the_first_twenty(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """The region is matched after the search, so the search must reach far enough."""
+    api = FakeApi(recipient_contacts=[])
+    api.cities["Іванівка"] = [
+        {"Ref": f"ivanivka-{n}", "Description": "Іванівка", "AreaDescription": "Інша"}
+        for n in range(30)
+    ] + [
+        {"Ref": "ivanivka-od", "Description": "Іванівка", "AreaDescription": "Одеська"}
+    ]
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        await hass.services.async_call(
+            DOMAIN,
+            "send_parcel",
+            {**SEND, "to_city": "Іванівка, Одеська"},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert api.sent("InternetDocument", "save")[0]["CityRecipient"] == "ivanivka-od"
+
+
+async def test_response_names_the_contact_as_nova_poshta_saved_it(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """The recipient in the response is the name on the waybill, not the input."""
+    api = FakeApi(recipient_contacts=[])
+    api.answers[("ContactPerson", "save")] = lambda p: [
+        {"Ref": "new-contact", "LastName": "Schewtschenko", "FirstName": "Taras"}
+    ]
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+        response = await hass.services.async_call(
+            DOMAIN, "send_parcel", SEND, blocking=True, return_response=True
+        )
+
+    assert response["recipient"] == "Schewtschenko Taras"
+
+
+async def test_sends_at_once_keep_both_numbers(hass: HomeAssistant, mock_api) -> None:
+    """Two sends remembered together both stay cancellable."""
+    api = FakeApi(recipient_contacts=[])
+    with patch(f"{COORDINATOR}.async_call", side_effect=api.__call__):
+        await _setup(hass, api)
+    entry = next(iter(hass.config_entries.async_entries(DOMAIN)))
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+
+    async def slow_load(self):
+        await asyncio.sleep(0)  # a disk read lets the other send run meanwhile
+
+    with patch("custom_components.nova_poshta.coordinator.Store.async_load", slow_load):
+        await asyncio.gather(
+            _remember_sent(coordinator, "20450000000001"),
+            _remember_sent(coordinator, "20450000000002"),
+        )
+    await hass.async_block_till_done()
+
+    assert sorted(await async_sent_numbers(coordinator)) == [
+        "20450000000001",
+        "20450000000002",
+    ]
+    assert sorted(await sent_store(hass, entry.entry_id).async_load()) == [
+        "20450000000001",
+        "20450000000002",
+    ]

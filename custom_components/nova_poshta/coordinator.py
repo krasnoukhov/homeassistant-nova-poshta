@@ -89,6 +89,8 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Parcel numbers followed by hand until the account's lists have them,
         # kept in storage; None until loaded
         self._tracked: list[str] | None = None
+        # Waybill numbers send_parcel created, kept in storage; None until loaded
+        self._sent: list[str] | None = None
         # The account's own phone, which public tracking wants; looked up once
         self._phone: str | None = None
         async_http_client = AsyncHttpClientWrapper(get_async_client(hass))
@@ -914,19 +916,25 @@ async def async_sent_numbers(coordinator: NovaPoshtaCoordinator) -> list[str]:
     """The waybill numbers send_parcel created, newest last."""
     if coordinator.config_entry is None:
         return []
-    stored = await sent_store(
-        coordinator.hass, coordinator.config_entry.entry_id
-    ).async_load()
-    return list(stored or [])
+    if coordinator._sent is None:
+        stored = await sent_store(
+            coordinator.hass, coordinator.config_entry.entry_id
+        ).async_load()
+        # Another call may have loaded it, and added to it, while this one waited
+        if coordinator._sent is None:
+            coordinator._sent = list(stored or [])
+    return coordinator._sent
 
 
 async def _remember_sent(coordinator: NovaPoshtaCoordinator, number: str) -> None:
     if coordinator.config_entry is None:
         return
     numbers = await async_sent_numbers(coordinator)
+    numbers.append(number)
     # Cancel only finds waybills of the last CREATED_DAYS days; this is plenty
+    del numbers[:-SENT_KEPT]
     await sent_store(coordinator.hass, coordinator.config_entry.entry_id).async_save(
-        [*numbers, number][-SENT_KEPT:]
+        list(numbers)
     )
 
 
@@ -1091,11 +1099,10 @@ async def async_send_parcel(
     last_name, _, first_name = " ".join(recipient_name.split()).partition(" ")
     first_name = first_name or last_name
     known = await _find_contact(call, recipient, phone, last_name, first_name)
-    if known:
-        contact = known["Ref"]
-    else:
+    new_contact = not known
+    if new_contact:
         # The recipient must be a saved contact: a name and phone inline are refused
-        contact = (
+        known = (
             await call(
                 "ContactPerson",
                 "save",
@@ -1106,7 +1113,8 @@ async def async_send_parcel(
                     "Phone": phone,
                 },
             )
-        )[0]["Ref"]
+        )[0]
+    contact = known["Ref"]
     origin = await _city(call, from_city)
     destination = await _city(call, to_city)
     origin_branch = await _branch(call, origin["Ref"], from_branch)
@@ -1149,8 +1157,14 @@ async def async_send_parcel(
         "number": number,
         "cost": created.get("CostOnSite"),
         "expected": created.get("EstimatedDeliveryDate"),
-        "recipient": f"{last_name} {first_name}",
-        "new_contact": not known,
+        # The name Nova Poshta holds for the contact, which is what the waybill shows
+        "recipient": " ".join(
+            filter(
+                None,
+                (known.get("LastName", last_name), known.get("FirstName", first_name)),
+            )
+        ),
+        "new_contact": new_contact,
         "from": f"{_place(origin)}, {origin_branch.get('Description', from_branch)}",
         "to": f"{_place(destination)}, {destination_branch.get('Description', to_branch)}",
     }
@@ -1220,7 +1234,8 @@ async def _city(call: Callable, name: str) -> dict[str, Any]:
     """The city for a name, or "name, region" when several share the name."""
     city, _, region = name.partition(",")
     city, region = city.strip(), region.strip().casefold()
-    cities = await call("Address", "getCities", {"FindByString": city, "Limit": "20"})
+    # Dozens of villages can share a name, and the region is matched only after this
+    cities = await call("Address", "getCities", {"FindByString": city, "Limit": "150"})
     exact = [
         x
         for x in cities
