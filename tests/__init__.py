@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.nova_poshta.const import (
     API_KEY,
     CONF_ENGLISH,
+    CONF_NON_ADMINS_SEND,
     CONF_SETTLEMENTS,
     DOMAIN,
 )
@@ -60,11 +61,14 @@ def add_entry(
     hass: HomeAssistant,
     settlements: dict[str, str] | None = None,
     english: bool = False,
+    non_admins_send: bool = False,
 ) -> MockConfigEntry:
     """Add a Dmytro entry, tracking the given settlements or all of them."""
     options = {} if settlements is None else {CONF_SETTLEMENTS: settlements}
     if english:
         options[CONF_ENGLISH] = True
+    if non_admins_send:
+        options[CONF_NON_ADMINS_SEND] = True
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Dmytro",
