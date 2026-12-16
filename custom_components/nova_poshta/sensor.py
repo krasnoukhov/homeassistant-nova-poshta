@@ -244,9 +244,10 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return the state attributes."""
+        counterparty = self.entity_description.counterparty_key
         return {
             "parcels": [
-                f"{x.get('CargoDescription')} - {x.get(self.entity_description.counterparty_key)}"
+                f"{x.get('CargoDescription')} - {x.get(counterparty)}"
                 for x in self._parcels
             ],
             "next_expected": next_expected(self._parcels),
