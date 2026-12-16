@@ -6,6 +6,7 @@ The sensor component creates multipe sensors regarding Nova Poshta status.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 import logging
 import re
@@ -59,24 +60,31 @@ def _unique_id(entry: ConfigEntry, warehouse: dict) -> str:
     return f"{entry.entry_id}-{_key(warehouse)}"
 
 
-# Sensors that sum up the account rather than a warehouse: key, name, icon,
-# what the other party is called, and the parcels to count
-SUMMARIES: tuple[
-    tuple[str, str, str, str, Callable[[NovaPoshtaCoordinator], list[dict]]], ...
-] = (
-    (
-        "incoming_parcels_in_transit",
-        "Incoming parcels in transit",
-        "mdi:truck-delivery",
-        "CounterpartySenderDescription",
-        lambda coordinator: coordinator.incoming_in_transit,
+@dataclass(frozen=True, kw_only=True)
+class NovaPoshtaSummaryDescription(SensorEntityDescription):
+    """A sensor that sums up the account rather than a warehouse."""
+
+    # The parcels to count
+    parcels_fn: Callable[[NovaPoshtaCoordinator], list[dict]]
+    # The field that names the other party, for the parcels attribute
+    counterparty_key: str
+    state_class: SensorStateClass | None = SensorStateClass.TOTAL
+
+
+SUMMARIES: tuple[NovaPoshtaSummaryDescription, ...] = (
+    NovaPoshtaSummaryDescription(
+        key="incoming_parcels_in_transit",
+        name="Incoming parcels in transit",
+        icon="mdi:truck-delivery",
+        counterparty_key="CounterpartySenderDescription",
+        parcels_fn=lambda coordinator: coordinator.incoming_in_transit,
     ),
-    (
-        "sent_parcels_not_received",
-        "Sent parcels not received",
-        "mdi:package-up",
-        "CounterpartyRecipientDescription",
-        lambda coordinator: coordinator.sent_not_received,
+    NovaPoshtaSummaryDescription(
+        key="sent_parcels_not_received",
+        name="Sent parcels not received",
+        icon="mdi:package-up",
+        counterparty_key="CounterpartyRecipientDescription",
+        parcels_fn=lambda coordinator: coordinator.sent_not_received,
     ),
 )
 
@@ -86,7 +94,7 @@ def _remove_untracked(
 ) -> None:
     """Remove sensors of warehouses outside the tracked settlements."""
     tracked = {_unique_id(entry, dict(w)) for w in coordinator.warehouses}
-    tracked |= {f"{entry.entry_id}-{summary[0]}" for summary in SUMMARIES}
+    tracked |= {f"{entry.entry_id}-{summary.key}" for summary in SUMMARIES}
     tracked.add(f"{entry.entry_id}-last_update")
     # Older sensors have no parcels to tell their settlement by; the unique id
     # only has the name, so keep those whose name is a tracked settlement's.
@@ -138,7 +146,7 @@ async def async_setup_entry(
     async_add_entities(
         [
             *(
-                NovaPoshtaSummarySensor(coordinator, entry, *summary)
+                NovaPoshtaSummarySensor(coordinator, entry, summary)
                 for summary in SUMMARIES
             ),
             NovaPoshtaLastUpdateSensor(coordinator, entry),
@@ -209,28 +217,19 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
     # One entry per parcel is too much to keep with every state change
     _unrecorded_attributes = frozenset({"details"})
 
+    entity_description: NovaPoshtaSummaryDescription
+
     def __init__(
         self,
         coordinator: NovaPoshtaCoordinator,
         entry: ConfigEntry,
-        key: str,
-        name: str,
-        icon: str,
-        counterparty: str,
-        parcels: Callable[[NovaPoshtaCoordinator], list[dict]],
+        description: NovaPoshtaSummaryDescription,
     ) -> None:
         """Initialize a Nova Poshta entity."""
         super().__init__(coordinator)
 
-        self._counterparty = counterparty
-        self._parcels_of = parcels
-        self.entity_description = SensorEntityDescription(
-            key=key,
-            name=name,
-            state_class=SensorStateClass.TOTAL,
-            icon=icon,
-        )
-        self._attr_unique_id = f"{entry.entry_id}-{key}"
+        self.entity_description = description
+        self._attr_unique_id = f"{entry.entry_id}-{description.key}"
         self._attr_device_info = DeviceInfo(
             name=entry.title,
             identifiers={(DOMAIN, entry.entry_id)},
@@ -245,9 +244,10 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return the state attributes."""
+        counterparty = self.entity_description.counterparty_key
         return {
             "parcels": [
-                f"{x.get('CargoDescription')} - {x.get(self._counterparty)}"
+                f"{x.get('CargoDescription')} - {x.get(counterparty)}"
                 for x in self._parcels
             ],
             "next_expected": next_expected(self._parcels),
@@ -256,7 +256,7 @@ class NovaPoshtaSummarySensor(NovaPoshtaEntity, SensorEntity):
 
     @property
     def _parcels(self) -> list[dict]:
-        return self._parcels_of(self.coordinator)
+        return self.entity_description.parcels_fn(self.coordinator)
 
 
 class NovaPoshtaLastUpdateSensor(NovaPoshtaEntity, SensorEntity):
