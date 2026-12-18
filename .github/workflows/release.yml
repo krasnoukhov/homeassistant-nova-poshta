@@ -3,6 +3,9 @@ name: "Auto Release"
 
 on:
   push:
+    # Only main: a version bump on a PR branch would release it unreviewed
+    branches:
+      - main
     paths:
       - custom_components/*/manifest.json
 

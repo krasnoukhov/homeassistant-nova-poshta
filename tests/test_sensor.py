@@ -140,6 +140,7 @@ async def test_no_sent_parcels(hass: HomeAssistant, mock_api) -> None:
     await hass.async_block_till_done()
 
     assert hass.states.get("sensor.dmytro_sent_parcels_not_received").state == "0"
+    assert hass.states.get("sensor.dmytro_parcels_to_send").state == "0"
 
 
 async def test_timeline_in_details(hass: HomeAssistant, mock_api) -> None:
@@ -300,6 +301,11 @@ async def test_created_waybill_is_a_sent_parcel(hass: HomeAssistant, mock_api) -
         ("10", "4"),
         ("11", "1"),
     ]
+    # Only the one not handed over is still to send
+    to_send = hass.states.get("sensor.dmytro_parcels_to_send")
+    assert to_send.state == "1"
+    assert to_send.attributes["parcels"] == ["Книги - Друг"]
+    assert [x["number"] for x in to_send.attributes["details"]] == ["11"]
 
 
 async def test_failed_update_keeps_last_known_parcels(
@@ -519,6 +525,11 @@ async def test_summary_sensors_keep_their_identity(
             "sensor.dmytro_sent_parcels_not_received",
             f"{entry.entry_id}-sent_parcels_not_received",
             "mdi:package-up",
+        ),
+        (
+            "sensor.dmytro_parcels_to_send",
+            f"{entry.entry_id}-parcels_to_send",
+            "mdi:package-variant-closed",
         ),
     ):
         assert registry.async_get(entity_id).unique_id == unique_id

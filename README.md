@@ -11,13 +11,17 @@ The Nova Poshta integration allows you to track delivered parcels, exposed as se
 
 ### Track parcels on the way
 
-Two more sensors count what hasn't arrived yet:
+Three more sensors count what isn't done yet:
 
 - **Incoming parcels in transit**: parcels heading to you, from the moment the sender
   hands them over until they reach the warehouse. Limited to the tracked settlements.
 - **Sent parcels not received**: parcels sent from your phone number that the recipient
   hasn't picked up yet, including the ones waiting at their warehouse. A parcel shows up
   as soon as its waybill is created in your account, before you hand it over.
+- **Parcels to send**: waybills created in your account whose parcel you haven't handed
+  over yet. Waybills made for you elsewhere, for example by a marketplace, show up only
+  once the parcel is handed over, so they never count here. A waybill that's never sent
+  drops out after 30 days.
 
 Besides `parcels`, every sensor has a `details` attribute with one entry per parcel:
 `number`, `status`, `status_code`, `status_updated`, `description`, `sender`, `recipient`,
@@ -25,7 +29,7 @@ Besides `parcels`, every sensor has a `details` attribute with one entry per par
 `returns_on`, `declared_value`, `delivery_cost`, `delivery_payer`, `delivery_to_pay` and
 `cash_on_delivery`. `delivery_to_pay` is the delivery cost while Nova Poshta still waits
 for you to pay it, and empty once it's paid or someone else pays.
-The two sensors above also have `next_expected`, the earliest expected delivery. Dates
+The three sensors above also have `next_expected`, the earliest expected delivery. Dates
 are Kyiv times with their offset, so templates can compare them with `now()`.
 
 A parcel whose address changed (status 104) because you ordered a redirect from this
