@@ -110,7 +110,7 @@ async def test_setup_adds_searched_settlement(hass: HomeAssistant, mock_api) -> 
     )
     assert result["step_id"] == "settlements"
     assert _options(result) == {
-        IVANO_FRANKIVSK[0]: "Ivano-Frankivs'k",
+        IVANO_FRANKIVSK[0]: "Ivano-Frankivsk",
         KYIV[0]: "Kyiv",
         ODESA[0]: "Odesa",
     }
@@ -181,7 +181,7 @@ async def test_options_start_from_tracked(hass: HomeAssistant, mock_api) -> None
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
     assert _options(result) == {
-        IVANO_FRANKIVSK[0]: "Ivano-Frankivs'k",
+        IVANO_FRANKIVSK[0]: "Ivano-Frankivsk",
         KYIV[0]: "Kyiv",
         ODESA[0]: "Odesa",
     }

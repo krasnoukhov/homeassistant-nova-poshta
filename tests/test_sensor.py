@@ -74,6 +74,60 @@ async def test_all_settlements_keep_old_sensors(hass: HomeAssistant, mock_api) -
     assert er.async_get(hass).async_get(old_odesa.entity_id) is not None
 
 
+async def test_old_spelling_moves_to_kmu(hass: HomeAssistant, mock_api) -> None:
+    """A sensor named before 1.10.0 gets the KMU unique id and keeps its entity id."""
+    mock_api.parcels.append(parcel("4", IVANO_FRANKIVSK, "26"))
+    entry = add_entry(hass)
+    old = _registered(hass, entry, "delivered_parcels_ivano__frankivs'k_26")
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    moved = registry.async_get(old.entity_id)
+    assert moved.unique_id == f"{entry.entry_id}-delivered_parcels_ivano__frankivsk_26"
+    state = hass.states.get(old.entity_id)
+    assert state.state == "1"
+    assert state.attributes["friendly_name"].endswith("Ivano-Frankivsk@26")
+    assert (
+        registry.async_get("sensor.dmytro_delivered_parcels_in_ivano_frankivsk_26")
+        is None
+    )
+
+
+async def test_old_spelling_in_tracked_settlement_stays(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """The settlement clean-up keeps an old-spelling sensor with no parcels: it moves."""
+    entry = add_entry(hass, {IVANO_FRANKIVSK[0]: IVANO_FRANKIVSK[1]})
+    old = _registered(hass, entry, "delivered_parcels_ivano__frankivs'k_9")
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    moved = er.async_get(hass).async_get(old.entity_id)
+    assert moved.unique_id == f"{entry.entry_id}-delivered_parcels_ivano__frankivsk_9"
+
+
+async def test_old_spelling_moves_when_a_parcel_arrives(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """A settlement first seen after setup moves its old sensor before adding one."""
+    entry = add_entry(hass)
+    old = _registered(hass, entry, "delivered_parcels_l'viv_3")
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    mock_api.parcels.append(parcel("4", ("lviv-ref", "Львів"), "3"))
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get(old.entity_id).unique_id == (
+        f"{entry.entry_id}-delivered_parcels_lviv_3"
+    )
+    assert hass.states.get(old.entity_id).state == "1"
+
+
 async def test_incoming_in_transit(hass: HomeAssistant, mock_api) -> None:
     """Parcels on the way are counted before they reach a warehouse."""
     mock_api.parcels += [

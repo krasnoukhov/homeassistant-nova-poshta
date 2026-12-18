@@ -5,7 +5,7 @@ The sensor component creates multipe sensors regarding Nova Poshta status.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 import logging
@@ -31,8 +31,10 @@ from .const import (
 )
 from .coordinator import (
     NovaPoshtaCoordinator,
+    legacy_place_name,
     next_expected,
     place_name,
+    settlement_of,
 )
 from .entity import NovaPoshtaEntity
 
@@ -96,6 +98,45 @@ SUMMARIES: tuple[NovaPoshtaSummaryDescription, ...] = (
 )
 
 
+def _migrate_spelling(
+    hass: HomeAssistant, entry: ConfigEntry, names: Iterable[str]
+) -> None:
+    """Move sensors named in the pre-1.10.0 spelling to the KMU one.
+
+    Only the unique id changes, so entity ids and history stay.
+    """
+    moves = {}
+    for name in names:
+        old = _unique_id(entry, {"name": legacy_place_name(name), "id": ""})
+        new = _unique_id(entry, {"name": place_name(name), "id": ""})
+        if old != new:
+            moves[old] = new
+    if not moves:
+        return
+
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        for old, new in moves.items():
+            warehouse = entity.unique_id[len(old) :]
+            # "_" in the rest: another settlement whose name starts with this one's
+            if not entity.unique_id.startswith(old) or "_" in warehouse:
+                continue
+            if registry.async_get_entity_id(entity.domain, DOMAIN, new + warehouse):
+                break
+            _LOGGER.debug("Moving %s to the KMU spelling", entity.entity_id)
+            registry.async_update_entity(
+                entity.entity_id, new_unique_id=new + warehouse
+            )
+            break
+
+
+def _place_names(coordinator: NovaPoshtaCoordinator) -> set[str]:
+    """Retrieve the Ukrainian names of the tracked settlements and parcels' ones."""
+    return set(coordinator.settlements.values()) | {
+        settlement_of(x) for x in coordinator.parcels
+    }
+
+
 def _remove_untracked(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: NovaPoshtaCoordinator
 ) -> None:
@@ -128,6 +169,8 @@ async def async_setup_entry(
     """Create Nova Poshta sensor entities in HASS."""
     coordinator: NovaPoshtaCoordinator = hass.data[DOMAIN][entry.entry_id]
 
+    # Before the clean-up, which only knows the new spelling
+    _migrate_spelling(hass, entry, _place_names(coordinator))
     if coordinator.settlements:
         _remove_untracked(hass, entry, coordinator)
 
@@ -140,6 +183,7 @@ async def async_setup_entry(
         # _LOGGER.debug(f"New warehouses: {new_warehouses}")
         if new_warehouses:
             known_warehouses.update(new_warehouses)
+            _migrate_spelling(hass, entry, _place_names(coordinator))
             async_add_entities(
                 [
                     NovaPoshtaSensor(coordinator, entry, warehouse)
