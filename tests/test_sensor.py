@@ -406,7 +406,7 @@ async def test_restart_during_outage_restores_parcels(
     assert last_update[:19] == stored["answered"][:19]
     # ...and the log says so, as the first refresh doesn't log its failure
     assert (
-        "Nova Poshta doesn't answer (Server disconnected), showing the parcels as "
+        "Nova Poshta fails (Server disconnected), showing the parcels as "
         f"of {dt_util.parse_datetime(stored['answered'])}"
     ) in caplog.text
 

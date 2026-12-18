@@ -3,6 +3,8 @@
 from homeassistant.const import CONF_API_KEY
 
 DOMAIN = "nova_poshta"
+# Where API keys are made
+CABINET_URL = "https://new.novaposhta.ua/dashboard/settings/developers"
 HTTP_TIMEOUT = 15
 UPDATE_INTERVAL = 300
 STORAGE_VERSION = 1

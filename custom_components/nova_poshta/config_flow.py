@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import AbortFlow, FlowHandler, FlowResult
+from homeassistant.helpers import issue_registry as ir
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -20,13 +21,14 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     API_KEY,
+    CABINET_URL,
     CONF_ENGLISH,
     CONF_NON_ADMINS_SEND,
     CONF_SEARCH,
     CONF_SETTLEMENTS,
     DOMAIN,
 )
-from .coordinator import InvalidAuth, NovaPoshtaCoordinator, place_name
+from .coordinator import InvalidAuth, NovaPoshtaCoordinator, issue_id, place_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,7 +166,7 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
         description_placeholders = {
-            "cabinet_url": "https://new.novaposhta.ua/dashboard/settings/developers",
+            "cabinet_url": CABINET_URL,
             "developer_url": "https://developers.novaposhta.ua",
         }
 
@@ -214,6 +216,38 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
     def _async_finish(self, options: dict[str, Any]) -> FlowResult:
         return self.async_create_entry(
             title="Nova Poshta", data=self._data, options=options
+        )
+
+    async def async_step_reconfigure(self, user_input=None) -> FlowResult:
+        """Paste a new key, also while the old one still works."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            key = user_input[API_KEY]
+            try:
+                await validate_input(self.hass, {API_KEY: key})
+            except ConnectionError:
+                errors["base"] = "cannot_connect"
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except Exception:  # pylint: disable=broad-except
+                _LOGGER.exception("Unexpected exception")
+                errors["base"] = "unknown"
+            else:
+                # The key is the unique id, so another entry's key can't move here
+                if key != entry.unique_id:
+                    await self.async_set_unique_id(key, raise_on_progress=False)
+                    self._abort_if_unique_id_configured()
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id(entry))
+                return self.async_update_reload_and_abort(
+                    entry, unique_id=key, data={**entry.data, API_KEY: key}
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=USER_SCHEMA,
+            errors=errors,
+            description_placeholders={"name": entry.title, "cabinet_url": CABINET_URL},
         )
 
 

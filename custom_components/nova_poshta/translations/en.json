@@ -28,6 +28,13 @@
         "data": {
           "settlements": "Settlements found"
         }
+      },
+      "reconfigure": {
+        "title": "Replace the API key",
+        "description": "Paste a new API key for **{name}**, made in the [business cabinet]({cabinet_url}). Use a key of the same account: the entry keeps its settlements and sensors.\n\nAn expired key doesn't need replacing: extend it by a year in the cabinet instead.",
+        "data": {
+          "api_key": "API key"
+        }
       }
     },
     "error": {
@@ -37,6 +44,10 @@
       "invalid_auth": "Invalid authentication",
       "unknown": "Unknown error",
       "no_results": "Nothing found. Type the name in Ukrainian, e.g. Київ."
+    },
+    "abort": {
+      "reconfigure_successful": "API key replaced.",
+      "already_configured": "Another entry already uses this API key."
     }
   },
   "options": {
@@ -203,6 +214,12 @@
     },
     "cannot_track": {
       "message": "Couldn't track parcel {number}: {error}"
+    }
+  },
+  "issues": {
+    "api_key_rejected": {
+      "title": "Nova Poshta API key for {name} no longer works",
+      "description": "Nova Poshta no longer accepts the API key of **{name}**, most likely because it has expired, so its parcels aren't updated.\n\nExtend the key by a year in the [business cabinet]({cabinet_url}): Home Assistant keeps trying and picks it up within 5 minutes, then this repair goes away.\n\nTo use a new key instead, open **Settings → Devices & services → Nova Poshta**, choose **Reconfigure** in the ⋮ menu of **{name}** and paste it."
     }
   }
 }
