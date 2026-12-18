@@ -86,6 +86,13 @@ SUMMARIES: tuple[NovaPoshtaSummaryDescription, ...] = (
         counterparty_key="CounterpartyRecipientDescription",
         parcels_fn=lambda coordinator: coordinator.sent_not_received,
     ),
+    NovaPoshtaSummaryDescription(
+        key="parcels_to_send",
+        name="Parcels to send",
+        icon="mdi:package-variant-closed",
+        counterparty_key="CounterpartyRecipientDescription",
+        parcels_fn=lambda coordinator: coordinator.to_send,
+    ),
 )
 
 

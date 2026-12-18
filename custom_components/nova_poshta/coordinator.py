@@ -783,6 +783,15 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             in IN_TRANSIT_STATUS_CODES | WAITING_STATUS_CODES | {CREATED_STATUS_CODE}
         ]
 
+    @property
+    def to_send(self) -> list[dict]:
+        """Retrieve waybills created in the account whose parcel isn't handed over."""
+        return [
+            x
+            for x in self._live(self.sent_parcels)
+            if x["TrackingStatusCode"] == CREATED_STATUS_CODE
+        ]
+
     @staticmethod
     def _live(parcels: list[dict]) -> list[dict]:
         """Drop the waybills superseded by a redirect or a return in the list.
