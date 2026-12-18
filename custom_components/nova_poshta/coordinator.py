@@ -16,6 +16,7 @@ from translitua import UkrainianKMU, UkrainianSimple, translit
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -24,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ADDRESS_CHANGED_STATUS_CODE,
     API_KEY,
+    CABINET_URL,
     CONTACT_PAGES,
     CREATED_DAYS,
     CREATED_STATUS_CODE,
@@ -51,6 +53,27 @@ _LOGGER = logging.getLogger(__name__)
 
 # The API gives local times without an offset
 TIME_ZONE = ZoneInfo("Europe/Kyiv")
+
+
+def issue_id(entry: ConfigEntry) -> str:
+    return f"api_key_rejected_{entry.entry_id}"
+
+
+def key_rejected(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """File a repair that points to where the key is extended or replaced.
+
+    No reauth: an expired key is extended in the cabinet, not replaced, so the
+    entry keeps polling and recovers by itself.
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id(entry),
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="api_key_rejected",
+        translation_placeholders={"name": entry.title, "cabinet_url": CABINET_URL},
+    )
 
 
 class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -123,7 +146,7 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"{type(http_error).__name__}: {http_error}"
             ) from http_error
         except InvalidAPIKeyError as client_error:
-            raise InvalidAuth from client_error
+            raise InvalidAuth(str(client_error)) from client_error
         except APIRequestError as client_error:
             raise APIError(f"API error: {client_error}") from client_error
 
@@ -242,7 +265,12 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Get new sensor data for Nova Poshta component."""
-        data = await self._get_data()
+        try:
+            data = await self._get_data()
+        except InvalidAuth as error:
+            key_rejected(self.hass, self.config_entry)
+            raise UpdateFailed("Nova Poshta rejected the API key") from error
+        ir.async_delete_issue(self.hass, DOMAIN, issue_id(self.config_entry))
         # The lists that failed this time, whose statuses carry over
         unavailable: set[str] = set()
         sent = await self._get_sent_data()

@@ -15,13 +15,12 @@ from homeassistant.core import (
     SupportsResponse,
 )
 from homeassistant.exceptions import (
-    ConfigEntryAuthFailed,
     ConfigEntryNotReady,
     ServiceValidationError,
     Unauthorized,
     UnknownUser,
 )
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -37,6 +36,8 @@ from .coordinator import (
     async_cancel_waybill,
     async_send_parcel,
     async_sent_numbers,
+    issue_id,
+    key_rejected,
     parcels_store,
     sent_store,
     statuses_store,
@@ -204,17 +205,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_validate_input()
         await coordinator.async_config_entry_first_refresh()
 
-    except InvalidAuth as invalid_auth_error:
-        raise ConfigEntryAuthFailed from invalid_auth_error
-    except (ConnectionError, ConfigEntryNotReady) as error:
-        # Nova Poshta doesn't answer: go on with the last known parcels if there
-        # are any, the coordinator keeps trying. Otherwise not ready rather than
-        # failed, so HA retries instead of leaving the entry dead until a manual
-        # reload.
+    except (ConnectionError, ConfigEntryNotReady, InvalidAuth) as error:
+        # Nova Poshta doesn't answer or rejects the key (extending it in the
+        # cabinet fixes that without a new one): go on with the last known
+        # parcels if there are any, the coordinator keeps trying. Otherwise not
+        # ready rather than failed, so HA retries instead of leaving the entry
+        # dead until a manual reload.
+        if isinstance(error, InvalidAuth):
+            key_rejected(hass, entry)
         if not await coordinator.async_restore():
             raise ConfigEntryNotReady(str(error)) from error
         _LOGGER.warning(
-            "Nova Poshta doesn't answer (%s), showing the parcels as of %s",
+            "Nova Poshta fails (%s), showing the parcels as of %s",
             error,
             coordinator.last_success,
         )
@@ -238,7 +240,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Forget the parcels of a removed entry."""
+    """Forget the parcels and the repair of a removed entry."""
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry))
     await statuses_store(hass, entry.entry_id).async_remove()
     await parcels_store(hass, entry.entry_id).async_remove()
     await tracked_store(hass, entry.entry_id).async_remove()

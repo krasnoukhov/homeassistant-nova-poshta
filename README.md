@@ -174,6 +174,12 @@ Ukrainian (e.g. `Київ`). Pick none to track everything.
 
 <img src="https://github.com/krasnoukhov/homeassistant-nova-poshta/assets/944286/ff42b312-6758-4c40-80b3-eed8cdda9596" alt="setup" width="400">
 
+An API key works for a year. When Nova Poshta stops accepting it, a repair says so and the
+sensors keep the last known parcels. Extend the key by a year in the
+[business cabinet](https://new.novaposhta.ua/dashboard/settings/developers): the integration
+keeps trying and picks it up within 5 minutes. To switch to a new key instead, choose
+**Reconfigure** on the entry.
+
 ## Example automation
 
 Here's what I use to get a notification when there's a parcel in poshtomat and I'm approaching home:
