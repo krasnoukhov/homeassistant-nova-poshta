@@ -10,8 +10,10 @@ from homeassistant.core import HomeAssistant
 from custom_components.nova_poshta.const import API_KEY, EVENT_PARCEL_STATUS
 from custom_components.nova_poshta.coordinator import (
     NovaPoshtaCoordinator,
+    legacy_place_name,
     next_expected,
     parcel_details,
+    place_name,
     redirect_of,
     timeline_of,
 )
@@ -455,6 +457,15 @@ async def test_timeline_in_english() -> None:
         "Прибула до нового місця",
         "Щось нове",
     ]
+
+
+def test_place_names_in_kmu() -> None:
+    """Sensor names use Ukraine's official romanization; the old one is for migration."""
+    assert place_name("Івано-Франківськ") == "Ivano-Frankivsk"
+    assert place_name("Знам'янка") == "Znamianka"
+    assert place_name("Київ") == "Kyiv"
+    assert legacy_place_name("Івано-Франківськ") == "Ivano-Frankivs'k"
+    assert legacy_place_name("Київ") == "Kyiv"
 
 
 async def test_settlements_in_nova_poshta_spelling() -> None:

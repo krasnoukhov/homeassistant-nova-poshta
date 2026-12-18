@@ -8,6 +8,9 @@ The Nova Poshta integration allows you to track delivered parcels, exposed as se
 
 - Supports multiple warehouses (post office, poshtomat, different cities)
 - Separate integration for every person in the household
+- Settlements are spelled the official Ukrainian way (KMU 2010), so a parcel at
+  Івано-Франківськ №26 is **Delivered parcels in Ivano-Frankivsk@26**. Sensors made before
+  1.10.0 with the older spelling (`Ivano-Frankivs'k`) keep their entity id and history.
 
 ### Track parcels on the way
 

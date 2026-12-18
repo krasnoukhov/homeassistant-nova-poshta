@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from novaposhta.client import APIRequestError, InvalidAPIKeyError, NovaPoshtaApi
-from translitua import UkrainianSimple, translit
+from translitua import UkrainianKMU, UkrainianSimple, translit
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -1132,19 +1132,28 @@ def next_expected(parcels: list[dict]) -> str | None:
 
 
 def place_name(name: str) -> str:
-    """Transliterate a place name the way sensor names spell it."""
+    """Transliterate a place name the way sensor names spell it (Ukraine's KMU 2010)."""
+    return translit(name, UkrainianKMU)
+
+
+def legacy_place_name(name: str) -> str:
+    """Spell a place name as sensor unique ids did before 1.10.0."""
     return translit(name, UkrainianSimple).replace("Kyyiv", "Kyiv")
+
+
+def settlement_of(parcel: dict) -> str:
+    """Retrieve the name of the settlement a parcel goes to, in Ukrainian."""
+    return (
+        parcel["CityRecipientDescription"]
+        or parcel["SettlmentAddressData"]["RecipientSettlementDescription"]
+    )
 
 
 def warehouse_of(parcel: dict) -> dict:
     """Retrieve the warehouse a parcel goes to."""
-    address = parcel["SettlmentAddressData"]
     return {
-        "id": address["RecipientWarehouseNumber"],
-        "name": place_name(
-            parcel["CityRecipientDescription"]
-            or address["RecipientSettlementDescription"]
-        ),
+        "id": parcel["SettlmentAddressData"]["RecipientWarehouseNumber"],
+        "name": place_name(settlement_of(parcel)),
     }
 
 
