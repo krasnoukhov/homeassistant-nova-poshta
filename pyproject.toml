@@ -13,7 +13,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   { include-group = "lint" },
-  "pytest-homeassistant==2026.12.2",
+  "pytest-homeassistant==2026.12.3",
 ]
 lint = ["ruff==0.17.7"]
 
