@@ -225,18 +225,11 @@ in-app browser, the link stays inside Home Assistant and the app never opens.
 
 ## Installation
 
-### Via HACS
-
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=krasnoukhov&repository=homeassistant-nova-poshta&category=Integration)
 
 * Search for "Nova Poshta" on HACS tab in Home Assistant
 * Click on three dots and use the "Download" option
 * Follow the steps
-* Restart Home Assistant
-
-### Manual Installation (not recommended)
-
-* Copy the entire `custom_components/nova_poshta/` directory to your server's `<config>/custom_components` directory
 * Restart Home Assistant
 
 ## Development
