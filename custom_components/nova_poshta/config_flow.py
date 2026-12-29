@@ -251,7 +251,7 @@ class ConfigFlow(config_entries.ConfigFlow, SettlementsFlow, domain=DOMAIN):
         )
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow, SettlementsFlow):
+class OptionsFlowHandler(config_entries.OptionsFlowWithReload, SettlementsFlow):
     """Handle Nova Poshta options."""
 
     async def async_step_init(self, _user_input=None):

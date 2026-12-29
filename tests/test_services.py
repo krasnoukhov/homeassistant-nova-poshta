@@ -256,8 +256,9 @@ async def test_option_change_updates_the_sensor(hass: HomeAssistant, mock_api) -
         await _setup(hass, api)
         assert hass.states.get(NON_ADMINS_SEND).state == "off"
         entry = next(iter(hass.config_entries.async_entries(DOMAIN)))
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, CONF_NON_ADMINS_SEND: True}
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_NON_ADMINS_SEND: True}
         )
         await hass.async_block_till_done()
 
