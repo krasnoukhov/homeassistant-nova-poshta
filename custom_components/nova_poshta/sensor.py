@@ -71,6 +71,8 @@ class NovaPoshtaSummaryDescription(SensorEntityDescription):
     # The field that names the other party, for the parcels attribute
     counterparty_key: str
     state_class: SensorStateClass | None = SensorStateClass.TOTAL
+    # Only for an entry with a settlement filter
+    filtered_only: bool = False
 
 
 SUMMARIES: tuple[NovaPoshtaSummaryDescription, ...] = (
@@ -80,6 +82,14 @@ SUMMARIES: tuple[NovaPoshtaSummaryDescription, ...] = (
         icon="mdi:truck-delivery",
         counterparty_key="CounterpartySenderDescription",
         parcels_fn=lambda coordinator: coordinator.incoming_in_transit,
+    ),
+    NovaPoshtaSummaryDescription(
+        key="incoming_parcels_elsewhere",
+        name="Incoming parcels elsewhere",
+        icon="mdi:map-marker-alert",
+        counterparty_key="CounterpartySenderDescription",
+        parcels_fn=lambda coordinator: coordinator.incoming_elsewhere,
+        filtered_only=True,
     ),
     NovaPoshtaSummaryDescription(
         key="sent_parcels_not_received",
@@ -173,6 +183,12 @@ async def async_setup_entry(
     _migrate_spelling(hass, entry, _place_names(coordinator))
     if coordinator.settlements:
         _remove_untracked(hass, entry, coordinator)
+    summaries = [s for s in SUMMARIES if coordinator.settlements or not s.filtered_only]
+    registry = er.async_get(hass)
+    for summary in set(SUMMARIES) - set(summaries):
+        unique_id = f"{entry.entry_id}-{summary.key}"
+        if entity_id := registry.async_get_entity_id("sensor", DOMAIN, unique_id):
+            registry.async_remove(entity_id)
 
     known_warehouses: set[frozenset] = set()
 
@@ -198,7 +214,7 @@ async def async_setup_entry(
         [
             *(
                 NovaPoshtaSummarySensor(coordinator, entry, summary)
-                for summary in SUMMARIES
+                for summary in summaries
             ),
             NovaPoshtaLastUpdateSensor(coordinator, entry),
         ]
