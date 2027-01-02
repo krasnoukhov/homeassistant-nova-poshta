@@ -151,6 +151,51 @@ sequence:
 
 Courier pickup, address delivery and cash on delivery aren't supported.
 
+### Redirect a parcel
+
+**Redirect a parcel** (`nova_poshta.redirect_parcel`) orders a redirect of a parcel coming
+to you to another branch or parcel locker, as the Nova Post app does. Give its `number`,
+the city (`to_city`, in Ukrainian, as for sending) and the branch or parcel locker number
+(`to_branch`). You pay for the redirect at pickup. Like sending, it's for administrators
+only, unless **Let non-admins send parcels** is ticked.
+
+Nova Poshta checks first whether the parcel can be redirected. The action answers with a
+`result`:
+
+- `ordered`: the redirect is ordered, and `order` is its number. The parcel gets status
+  104 (address changed), and once Nova Poshta makes the new waybill it shows where it now
+  goes.
+- `already`: the parcel already goes to that branch, and nothing is ordered.
+- `not_allowed`: Nova Poshta doesn't allow a redirect now, and `reason` says why when it
+  does.
+- `refused`: Nova Poshta turned the order down, for example a parcel too big for the
+  locker, and `reason` has its text.
+
+`to` is where the redirect goes, as Nova Poshta resolved it. Without a response variable,
+`not_allowed` and `refused` are errors. Redirects to a home address aren't supported.
+
+A push about a parcel in **Incoming parcels elsewhere** can offer it as a button, with
+`actions: [{action: "REDIRECT_{{ number }}", title: "Redirect home"}]` in its `data`.
+The automation that answers the button:
+
+```yml
+triggers:
+  - trigger: event
+    event_type: mobile_app_notification_action
+conditions:
+  - "{{ trigger.event.data.action.startswith('REDIRECT_') }}"
+actions:
+  - action: nova_poshta.redirect_parcel
+    data:
+      number: "{{ trigger.event.data.action[9:] }}"
+      to_city: Київ
+      to_branch: "222"
+    response_variable: redirect
+  - action: notify.mobile_app_phone
+    data:
+      message: "{{ redirect.result }} {{ redirect.reason or '' }}"
+```
+
 ### Track a parcel by number
 
 Nova Poshta's lists only show you an incoming parcel once the sender has handed it over.

@@ -16,6 +16,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
+    HomeAssistantError,
     ServiceValidationError,
     Unauthorized,
     UnknownUser,
@@ -34,6 +35,7 @@ from .coordinator import (
     InvalidAuth,
     NovaPoshtaCoordinator,
     async_cancel_waybill,
+    async_redirect_parcel,
     async_send_parcel,
     async_sent_numbers,
     issue_id,
@@ -92,14 +94,24 @@ CANCEL_WAYBILL_SCHEMA = vol.Schema(
         vol.Required("number"): WAYBILL_NUMBER,
     }
 )
+REDIRECT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY): cv.string,
+        vol.Required("number"): WAYBILL_NUMBER,
+        vol.Required("to_city"): cv.string,
+        vol.Required("to_branch"): cv.string,
+    }
+)
+# What redirect_parcel answers when nothing went wrong
+REDIRECT_DONE = frozenset({"ordered", "already"})
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the integration's actions.
 
-    Creating and deleting waybills is admin only unless the entry allows others
-    (a waybill costs money once the parcel is handed over); tracking is open to
-    every user.
+    Creating and deleting waybills and ordering redirects is admin only unless
+    the entry allows others (a waybill costs money once the parcel is handed
+    over, a redirect at pickup); tracking is open to every user.
     """
 
     def coordinator_for(call: ServiceCall) -> NovaPoshtaCoordinator:
@@ -160,6 +172,33 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     )
     hass.services.async_register(
         DOMAIN, "cancel_waybill", cancel_waybill, CANCEL_WAYBILL_SCHEMA
+    )
+
+    async def redirect_parcel(call: ServiceCall) -> ServiceResponse:
+        coordinator, _ = await sender_for(call)
+        result = await async_redirect_parcel(
+            coordinator,
+            call.data["number"],
+            call.data["to_city"],
+            call.data["to_branch"],
+        )
+        if result["result"] not in REDIRECT_DONE and not call.return_response:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key=f"redirect_{result['result']}",
+                translation_placeholders={
+                    "number": result["number"],
+                    "reason": result["reason"] or "-",
+                },
+            )
+        return result if call.return_response else None
+
+    hass.services.async_register(
+        DOMAIN,
+        "redirect_parcel",
+        redirect_parcel,
+        REDIRECT_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
 
     async def track_parcel(call: ServiceCall) -> ServiceResponse:

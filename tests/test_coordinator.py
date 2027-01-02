@@ -2,13 +2,17 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 from novaposhta.client import APIRequestError
+import pytest
 from pytest_homeassistant.common import async_capture_events
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.nova_poshta.const import API_KEY, EVENT_PARCEL_STATUS
 from custom_components.nova_poshta.coordinator import (
+    APIError,
     NovaPoshtaCoordinator,
     legacy_place_name,
     next_expected,
@@ -665,3 +669,16 @@ async def test_redirects_lookup(hass: HomeAssistant, freezer) -> None:
 
     coordinator._client.send = AsyncMock(side_effect=APIRequestError("No access"))
     assert await coordinator._get_redirects(["4"]) == {}
+
+
+async def test_request_keeps_refusals_apart(hass: HomeAssistant) -> None:
+    """async_request passes Nova Poshta's refusals on; other failures are errors."""
+    coordinator = NovaPoshtaCoordinator({API_KEY: "test-key"}, hass)
+    coordinator._client.send = AsyncMock(
+        side_effect=APIRequestError("Переадресація недоступна")
+    )
+    with pytest.raises(APIError, match="Переадресація недоступна"):
+        await coordinator.async_request("AdditionalService", "save", {})
+    coordinator._client.send = AsyncMock(side_effect=httpx.ConnectError("down"))
+    with pytest.raises(HomeAssistantError, match="down"):
+        await coordinator.async_request("AdditionalService", "save", {})
