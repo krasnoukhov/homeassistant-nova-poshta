@@ -798,6 +798,30 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ]
 
     @property
+    def incoming_elsewhere(self) -> list[dict]:
+        """Retrieve parcels heading to us in settlements that aren't tracked.
+
+        On the way or waiting there; empty without a settlement filter. One whose
+        redirect is ordered (104) is left out: its new waybill counts where it goes.
+        """
+        if not self.settlements:
+            return []
+        active = (
+            (IN_TRANSIT_STATUS_CODES - {ADDRESS_CHANGED_STATUS_CODE})
+            | WAITING_STATUS_CODES
+            | {CREATED_STATUS_CODE}
+        )
+        to_us = self._numbers_to_us(self.parcels)
+        return [
+            x
+            for x in self._live(self.parcels)
+            if x["Number"] in to_us
+            and x["TrackingStatusCode"] in active
+            and x["SettlmentAddressData"]["RecipientSettlementRef"]
+            not in self.settlements
+        ]
+
+    @property
     def sent_not_received(self) -> list[dict]:
         """Retrieve sent parcels the recipient doesn't have yet.
 

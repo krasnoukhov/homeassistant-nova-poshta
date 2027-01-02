@@ -168,6 +168,55 @@ async def test_incoming_in_transit_follows_settlements(
     assert hass.states.get("sensor.dmytro_incoming_parcels_in_transit").state == "1"
 
 
+async def test_incoming_elsewhere(hass: HomeAssistant, mock_api) -> None:
+    """Parcels to untracked settlements count, on the way or waiting, till redirected."""
+    mock_api.parcels += [
+        parcel("4", ODESA, "5", status="5", expected="2024-05-02 18:00:00"),
+        parcel("5", ODESA, "5", status="9"),
+        parcel("6", KYIV, "5", status="5"),
+        # Redirect ordered, no new waybill yet
+        parcel("7", ODESA, "5", status="104"),
+        # Redirected home: the new waybill supersedes the old one
+        parcel("8", ODESA, "5", status="5", linked=("9",)),
+        parcel(
+            "9",
+            KYIV,
+            "5",
+            status="5",
+            document_type="Outgoing",
+            owner_document_type="Redirecting",
+        ),
+    ]
+    entry = add_entry(hass, {KYIV[0]: KYIV[1]})
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    elsewhere = hass.states.get("sensor.dmytro_incoming_parcels_elsewhere")
+    assert elsewhere.state == "3"
+    assert [x["number"] for x in elsewhere.attributes["details"]] == ["2", "3", "4"]
+    assert elsewhere.attributes["details"][2]["to"] == "Одеса"
+    assert elsewhere.attributes["next_expected"] == "2024-05-02T18:00:00+03:00"
+    assert elsewhere.attributes["icon"] == "mdi:map-marker-alert"
+    assert (
+        er.async_get(hass).async_get(elsewhere.entity_id).unique_id
+        == f"{entry.entry_id}-incoming_parcels_elsewhere"
+    )
+    in_transit = hass.states.get("sensor.dmytro_incoming_parcels_in_transit")
+    assert [x["number"] for x in in_transit.attributes["details"]] == ["6", "9"]
+
+
+async def test_no_elsewhere_without_settlements(hass: HomeAssistant, mock_api) -> None:
+    """Tracking every settlement leaves nowhere else; an old sensor goes."""
+    entry = add_entry(hass)
+    old = _registered(hass, entry, "incoming_parcels_elsewhere")
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get(old.entity_id) is None
+    assert hass.states.get(old.entity_id) is None
+    assert hass.states.get("sensor.dmytro_incoming_parcels_in_transit") is not None
+
+
 async def test_sent_not_received(hass: HomeAssistant, mock_api) -> None:
     """Sent parcels count until the recipient picks them up."""
     mock_api.sent = [

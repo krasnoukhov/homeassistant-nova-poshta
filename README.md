@@ -14,10 +14,14 @@ The Nova Poshta integration allows you to track delivered parcels, exposed as se
 
 ### Track parcels on the way
 
-Three more sensors count what isn't done yet:
+More sensors count what isn't done yet:
 
 - **Incoming parcels in transit**: parcels heading to you, from the moment the sender
   hands them over until they reach the warehouse. Limited to the tracked settlements.
+- **Incoming parcels elsewhere**: only when you track some settlements (see below). Parcels
+  heading to you in any other settlement, on the way or already waiting there, so a parcel
+  sent to the wrong city shows up in time to redirect it. Once a redirect is ordered
+  (status 104) it drops out, and the new waybill counts wherever it now goes.
 - **Sent parcels not received**: parcels sent from your phone number that the recipient
   hasn't picked up yet, including the ones waiting at their warehouse. A parcel shows up
   as soon as its waybill is created in your account, before you hand it over.
@@ -32,7 +36,7 @@ Besides `parcels`, every sensor has a `details` attribute with one entry per par
 `returns_on`, `declared_value`, `delivery_cost`, `delivery_payer`, `delivery_to_pay` and
 `cash_on_delivery`. `delivery_to_pay` is the delivery cost while Nova Poshta still waits
 for you to pay it, and empty once it's paid or someone else pays.
-The three sensors above also have `next_expected`, the earliest expected delivery. Dates
+These sensors also have `next_expected`, the earliest expected delivery. Dates
 are Kyiv times with their offset, so templates can compare them with `now()`.
 
 A parcel whose address changed (status 104) because you ordered a redirect from this
@@ -163,7 +167,8 @@ that early. The numbers followed are kept across restarts. Such a parcel also ha
 
 Using one account in several homes? Pick the settlements each Home Assistant tracks, at setup
 or later under **Configure**. Warehouses elsewhere get no sensors, and existing sensors for them
-are deleted. The list offers settlements your parcels went to; to add another, type its name in
+are deleted. Parcels heading anywhere else show in **Incoming parcels elsewhere**. The list
+offers settlements your parcels went to; to add another, type its name in
 Ukrainian (e.g. `Київ`). Pick none to track everything.
 
 <img src="https://github.com/krasnoukhov/homeassistant-nova-poshta/assets/944286/9d41505b-087b-49b1-ad63-c84401096459" alt="sensors" width="400">
