@@ -149,6 +149,28 @@
         }
       }
     },
+    "redirect_parcel": {
+      "name": "Redirect a parcel",
+      "description": "Orders a redirect of a parcel coming to you to another branch or parcel locker, as Nova Poshta's app does. You pay for it at pickup.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "The Nova Poshta entry the parcel comes to. Needed only when there is more than one."
+        },
+        "number": {
+          "name": "Waybill number",
+          "description": "The 14-digit number."
+        },
+        "to_city": {
+          "name": "To city",
+          "description": "The city or village, in Ukrainian. Add the region after a comma when several share the name."
+        },
+        "to_branch": {
+          "name": "To branch",
+          "description": "The branch or parcel locker number there."
+        }
+      }
+    },
     "track_parcel": {
       "name": "Track a parcel",
       "description": "Follows a parcel by its number, for one the sender hasn't handed over yet: until then Nova Poshta's lists don't show it to you. It joins the incoming parcels at once, and following stops by itself once the lists have it.",
@@ -214,6 +236,12 @@
     },
     "cannot_track": {
       "message": "Couldn't track parcel {number}: {error}"
+    },
+    "redirect_not_allowed": {
+      "message": "Nova Poshta doesn't allow redirecting parcel {number}: {reason}"
+    },
+    "redirect_refused": {
+      "message": "Nova Poshta refused to redirect parcel {number}: {reason}"
     }
   },
   "issues": {

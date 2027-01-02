@@ -165,6 +165,23 @@ class NovaPoshtaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise HomeAssistantError(f"Nova Poshta: {error}") from error
         return response.get("data") or []
 
+    async def async_request(
+        self, model: str, method: str, properties: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Make one API call for an action; return the whole response.
+
+        Nova Poshta's refusals stay APIError, for the caller to report as a
+        result; the rest become HomeAssistantError.
+        """
+        try:
+            return await self._send(
+                lambda: self._client.send(model, method, properties)
+            )
+        except APIError:
+            raise
+        except (ConnectionError, InvalidAuth) as error:
+            raise HomeAssistantError(f"Nova Poshta: {error}") from error
+
     async def async_validate_input(self) -> None:
         """Validate Nova Poshta component."""
         return await self._send(self._client.common.get_cargo_types)
@@ -1358,6 +1375,69 @@ async def async_cancel_waybill(coordinator: NovaPoshtaCoordinator, number: str) 
         "InternetDocument", "delete", {"DocumentRefs": found[0]["Ref"]}
     )
     await coordinator.async_request_refresh()
+
+
+async def async_redirect_parcel(
+    coordinator: NovaPoshtaCoordinator, number: str, to_city: str, to_branch: str
+) -> dict[str, Any]:
+    """Order a redirect of a parcel to a branch or parcel locker, given by number.
+
+    Nova Poshta's own check comes first, and it says who orders (the recipient
+    for an incoming parcel). The recipient pays for the redirect at pickup. A
+    refusal is a result with Nova Poshta's reason, not an error.
+    """
+    call = coordinator.async_call
+    city = await _city(call, to_city)
+    branch = await _branch(call, city["Ref"], to_branch)
+    result: dict[str, Any] = {
+        "number": number,
+        "to": f"{_place(city)}, {branch.get('Description', to_branch)}",
+        "order": None,
+        "reason": None,
+    }
+    try:
+        checked = await coordinator.async_request(
+            "AdditionalService", "checkPossibilityForRedirecting", {"Number": number}
+        )
+    except APIError as error:
+        return {**result, "result": "not_allowed", "reason": _reason(error)}
+    rows = checked.get("data") or []
+    if not rows:
+        return {**result, "result": "not_allowed"}
+    parcel = rows[0]
+    if parcel.get("WarehouseRef") == branch["Ref"]:
+        return {**result, "result": "already"}
+    try:
+        saved = await coordinator.async_request(
+            "AdditionalService",
+            "save",
+            {
+                "OrderType": "orderRedirecting",
+                "IntDocNumber": number,
+                "Customer": (checked.get("info") or {}).get("Customer") or "Recipient",
+                "ServiceType": "WarehouseWarehouse",
+                "RecipientWarehouse": branch["Ref"],
+                "Recipient": parcel.get("CounterpartyRecipientRef"),
+                "RecipientContactName": parcel.get("RecipientName"),
+                "RecipientPhone": parcel.get("PhoneRecipient"),
+                "PayerType": "Recipient",
+                "PaymentMethod": "Cash",
+                "Note": "",
+            },
+        )
+    except APIError as error:
+        return {**result, "result": "refused", "reason": _reason(error)}
+    order = (saved.get("data") or [{}])[0]
+    await coordinator.async_request_refresh()
+    return {
+        **result,
+        "result": "ordered",
+        "order": order.get("Number") or order.get("OrderNumber"),
+    }
+
+
+def _reason(error: APIError) -> str:
+    return str(error).removeprefix("API error: ")
 
 
 async def _find_contact(
